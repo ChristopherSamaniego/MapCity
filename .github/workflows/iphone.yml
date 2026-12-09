@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       mac:
-        description: Tipo de Mac (si una no consigue turno, usa la otra). No uses las "large": se cobran.
+        description: 'Tipo de Mac (si una no consigue turno, usa la otra)'
         type: choice
         default: macos-26-intel
         options: [macos-26-intel, macos-26]
