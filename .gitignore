@@ -39,3 +39,12 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# secretos locales
+.env
+
+# compilación de Gradle del módulo nativo (Android Auto)
+.gradle/
+modules/*/android/build/
+
+servidores/datos/

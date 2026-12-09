@@ -1,4 +1,6 @@
 import { registerRootComponent } from 'expo';
+// Registra la tarea de GPS en segundo plano antes que nada
+import './src/captura';
 
 import App from './App';
 

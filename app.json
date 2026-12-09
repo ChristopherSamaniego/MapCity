@@ -5,11 +5,13 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "mx.mapcity.app"
     },
     "android": {
+      "package": "mx.mapcity.app",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -20,6 +22,28 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "MapCity usa tu ubicación para mostrarte los semáforos cercanos y medir sus tiempos de forma anónima mientras manejas.",
+          "locationAlwaysAndWhenInUsePermission": "Para seguir midiendo los semáforos aunque uses otra app o apagues la pantalla, MapCity necesita tu ubicación también en segundo plano. Solo mide mientras está activo el modo manejo.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true,
+          "isIosBackgroundLocationEnabled": true
+        }
+      ],
+      "expo-dev-client",
+      ["expo-notifications", { "enableRemoteNotifications": false }],
+      "@maplibre/maplibre-react-native",
+      "expo-font"
+    ],
+    "owner": "iamchrisrobin",
+    "extra": {
+      "eas": {
+        "projectId": "1f4ad78c-b107-41d0-8ea5-0190fb6bd02e"
+      }
     }
   }
 }

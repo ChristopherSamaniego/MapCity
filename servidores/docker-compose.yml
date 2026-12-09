@@ -1,0 +1,28 @@
+# Servidores propios para MapCity: rutas (OSRM) y búsqueda de lugares (Photon).
+# Antes de levantarlos hay que preparar los datos una vez: ver LEEME.md (./preparar.sh).
+#
+#   docker compose up -d
+#
+# OSRM queda en el puerto 5000 y Photon en el 2322. Ponlos detrás de HTTPS (Caddy, nginx...)
+# y escribe esas direcciones en el .env de la app (EXPO_PUBLIC_OSRM_URL / EXPO_PUBLIC_PHOTON_URL).
+
+services:
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend
+    command: osrm-routed --algorithm mld /data/mexico-latest.osrm
+    volumes:
+      - ./datos/osrm:/data
+    ports:
+      - "5000:5000"
+    restart: unless-stopped
+
+  photon:
+    # Photon no tiene imagen oficial: se corre su .jar con Java 21.
+    image: eclipse-temurin:21-jre
+    working_dir: /photon
+    command: java -Xmx3g -jar /photon/photon.jar serve
+    volumes:
+      - ./datos/photon:/photon
+    ports:
+      - "2322:2322"
+    restart: unless-stopped

@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'mx.mapcity'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.mapcityauto"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+}
+
+dependencies {
+  // Android for Cars App Library: plantillas que Android Auto permite usar al manejar
+  implementation "androidx.car.app:app:1.4.0"
+}

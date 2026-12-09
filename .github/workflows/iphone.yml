@@ -1,0 +1,73 @@
+# Compila MapCity para iPhone SIN firmar (MapCity.ipa), para instalarla con Sideloadly y un Apple ID gratis.
+#
+# Solo arranca a mano (Actions → iPhone → Run workflow): los minutos de Mac son limitados en el plan gratis.
+# No lleva las llaves de Supabase: se agregan en la PC con scripts/preparar-ipa.py.
+
+name: iPhone
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iphone
+  cancel-in-progress: true
+
+jobs:
+  compilar:
+    runs-on: macos-26 # Expo SDK 58 pide Xcode 26.4 o más nuevo
+    timeout-minutes: 45
+    env:
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_NO_GIT_STATUS: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Generar el proyecto de iOS
+        run: npx expo prebuild --platform ios --no-install --clean
+
+      - name: Instalar dependencias nativas
+        run: cd ios && pod install
+
+      - name: Compilar sin firma
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace ios/MapCity.xcworkspace -scheme MapCity \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build-ios \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            > xcodebuild.log 2>&1 || { grep -nE "error:|fatal error|BUILD FAILED|PhaseScriptExecution failed" xcodebuild.log | head -60; tail -60 xcodebuild.log; exit 1; }
+
+      - name: Empaquetar
+        run: |
+          mkdir Payload
+          cp -R build-ios/Build/Products/Release-iphoneos/MapCity.app Payload/
+          test -f Payload/MapCity.app/main.jsbundle
+          zip -qry MapCity-sin-llaves.ipa Payload
+          ls -lh MapCity-sin-llaves.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MapCity-iphone
+          path: MapCity-sin-llaves.ipa
+          retention-days: 5
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: registro-xcode
+          path: xcodebuild.log
+          retention-days: 2
+          if-no-files-found: ignore
