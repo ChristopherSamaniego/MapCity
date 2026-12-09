@@ -4,14 +4,16 @@
 //     restricciones: { "AAAA-MM-DD": { reglas: { "2": [0..9], "1": [...], "0": [...], "00": [...] }, engomado, horario } } }
 //
 // Para no consultar el sitio en cada llamada, el estado se guarda en la tabla `contingencia` y se
-// revisa la portada como mucho cada 10 minutos. Solo se baja el PDF cuando aparece un boletín nuevo.
+// revisa la portada como mucho cada 4 minutos. Solo se baja el PDF cuando aparece un boletín nuevo.
+// Una tarea programada la llama cada 5 minutos (migración contingencia_al_momento): así los teléfonos
+// reciben la respuesta ya lista. `revisado` dice cuándo se confirmó.
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { extractText, getDocumentProxy } from 'npm:unpdf@3.0.0';
 import { aplicarBoletin, EstadoContingencia, hoyCdmx, leerPortada, parsearBoletin, sinContingencia } from './parser.ts';
 
 const PORTADA = 'https://www.aire.cdmx.gob.mx/default.php';
-const VIGENCIA_MS = 10 * 60 * 1000;
+const VIGENCIA_MS = 4 * 60 * 1000;
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'apikey, authorization, content-type',
@@ -20,17 +22,23 @@ const CORS = {
 const json = (cuerpo: unknown, status = 200) =>
   new Response(JSON.stringify(cuerpo), {
     status,
-    headers: { ...CORS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=300' },
+    headers: { ...CORS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
   });
 
 async function bajar(url: string): Promise<Response> {
-  const r = await fetch(url, { headers: { 'User-Agent': 'MapCity/0.1 (consulta de contingencia ambiental)' } });
+  const r = await fetch(url, {
+    headers: { 'User-Agent': 'MapCity/0.1 (consulta de contingencia ambiental)' },
+    signal: AbortSignal.timeout(15000),
+  });
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   return r;
 }
 
 async function revisar(prev: EstadoContingencia | null): Promise<EstadoContingencia> {
-  const portada = leerPortada(await (await bajar(PORTADA)).text());
+  const html = await (await bajar(PORTADA)).text();
+  // Una página de mantenimiento no es lo mismo que "no hay contingencia"
+  if (!/slideshow/i.test(html)) throw new Error('portada inesperada');
+  const portada = leerPortada(html);
   const hoy = hoyCdmx();
   if (!portada) return sinContingencia(prev);
   // Mismo boletín que ya se leyó: solo se quitan restricciones de días pasados
@@ -67,14 +75,16 @@ Deno.serve(async (req) => {
   });
   const { data: fila } = await db.from('contingencia').select('estado, revisado').eq('id', 1).maybeSingle();
   let estado = (fila?.estado ?? null) as EstadoContingencia | null;
+  let revisado = fila?.revisado as string | undefined;
   if (!fila || Date.now() - Date.parse(fila.revisado) > VIGENCIA_MS) {
     try {
       estado = await revisar(estado);
-      await db.from('contingencia').upsert({ id: 1, estado, revisado: new Date().toISOString() });
+      revisado = new Date().toISOString();
+      await db.from('contingencia').upsert({ id: 1, estado, revisado });
     } catch (e) {
       if (!estado) return json({ error: `No se pudo consultar aire.cdmx.gob.mx: ${e}` }, 502);
       estado = { ...estado, error: 'No se pudo consultar aire.cdmx.gob.mx; es el último estado conocido' };
     }
   }
-  return json(estado);
+  return json({ ...estado, revisado });
 });

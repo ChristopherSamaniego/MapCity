@@ -5,6 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import { Rutina, rutinas, textoHora, ViajeHecho } from '../motor/rutinas';
+import { distancia } from '../motor/geo';
 import { Punto } from '../motor/tipos';
 
 const K_VIAJES = 'mapcity:viajes-hechos:v1';
@@ -109,12 +110,15 @@ export async function programarAvisos(rs: Rutina[]): Promise<void> {
   await AsyncStorage.setItem(K_AVISOS, JSON.stringify({ clave: clave(top), ids }));
 }
 
-export async function actualizarRutinas(viajes: ViajeHecho[], avisar: boolean): Promise<Rutina[]> {
+// En fila: dos a la vez programarían los avisos dobles
+let fila: Promise<unknown> = Promise.resolve();
+
+/** `conHorario`: lugares con su propio aviso de "sal a tiempo" (para no avisar dos veces). */
+export function actualizarRutinas(viajes: ViajeHecho[], avisar: boolean, conHorario: Punto[] = []): Promise<Rutina[]> {
   const rs = rutinas(viajes);
-  try {
-    await programarAvisos(avisar ? rs : []);
-  } catch {
-    // sin permiso o sin soporte: la sugerencia sigue apareciendo en la app
-  }
-  return rs;
+  const avisos = avisar ? rs.filter((r) => !conHorario.some((p) => distancia(p, r) < 300)) : [];
+  // Sin permiso o sin soporte, la sugerencia sigue apareciendo en la app
+  const p = fila.then(() => programarAvisos(avisos)).catch(() => undefined);
+  fila = p;
+  return p.then(() => rs);
 }

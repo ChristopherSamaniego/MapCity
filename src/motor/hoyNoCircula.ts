@@ -179,6 +179,143 @@ export function hncEnViaje(auto: Auto, salida: Date, llegada: Date, conting?: Co
   return null;
 }
 
+export type Revision = 'confirmada' | 'revisando' | 'sinDato';
+
+export interface TarjetaCircula {
+  tono: 'verde' | 'ambar' | 'rojo' | 'neutro' | 'acento';
+  signo: string; // '' = barra de "prohibido"
+  titulo: string;
+  detalle: string | null;
+}
+
+/** Mientras se leen tus ajustes. */
+export const TARJETA_CARGANDO: TarjetaCircula = {
+  tono: 'neutro',
+  signo: '…',
+  titulo: 'Revisando si hoy circulas…',
+  detalle: null,
+};
+
+const mayuscula = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * Lo que dice la tarjeta "¿circulo hoy?". Nunca sale en verde ni en amarillo hasta confirmar si hay
+ * contingencia: un "sí circulas" equivocado cuesta una multa. El "no circulas" sí sale de inmediato.
+ */
+export function tarjetaCircula(
+  auto: Auto,
+  hnc: EstadoHNC,
+  conting: Contingencia | null,
+  revision: Revision,
+  ahora: Date,
+  revisadoEn: number | null,
+): TarjetaCircula {
+  const activa = conting?.activa ? conting : null;
+  const titulo = mayuscula(hnc.texto.replace(/^Contingencia:\s*/, ''));
+  const lista = auto.holograma === 'exento' || revision === 'confirmada';
+  const contingencia = activa
+    ? [
+        `Contingencia${activa.fase ? ` Fase ${activa.fase}` : ''}${activa.contaminante ? ` por ${activa.contaminante}` : ''}`,
+        activa.boletin ? `boletín ${activa.boletin.numero}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : null;
+  const hora = revisadoEn ? ` · revisado ${hhmm(new Date(revisadoEn))}` : '';
+
+  if (!hnc.configurado)
+    return { tono: 'acento', signo: '?', titulo: 'Configura tu placa', detalle: 'Para saber si hoy circulas' };
+  if (hnc.restringidoAhora)
+    return {
+      tono: 'rojo',
+      signo: '',
+      titulo,
+      detalle: lista ? (contingencia ?? `Hoy No Circula${hora}`) : 'Revisando si hay cambios…',
+    };
+  if (!lista)
+    return revision === 'revisando'
+      ? { tono: 'neutro', signo: '…', titulo: 'Revisando si hoy circulas…', detalle: 'Consultando si hay contingencia' }
+      : {
+          tono: 'neutro',
+          signo: '!',
+          titulo: 'No pude confirmar si hoy circulas',
+          detalle: 'Falta saber si hay contingencia · toca para reintentar',
+        };
+  // Antes de las 5:00 de un día en que no circulas, todavía puedes pero ya casi no
+  const pronto = hnc.hoy && ahora.getHours() < 12;
+  return {
+    tono: contingencia || pronto ? 'ambar' : 'verde',
+    signo: contingencia || pronto ? '!' : '✓',
+    titulo,
+    detalle: contingencia ? `${contingencia}${hora}` : `Sin contingencia${hora}`,
+  };
+}
+
+/** Lo último que se supo de la contingencia cuando se avisó. */
+export interface Vista {
+  activa: boolean;
+  numero: number | null; // boletín
+  t: number;
+}
+
+/**
+ * ¿Hay algo nuevo que avisar de la contingencia? La `clave` evita repetir el aviso. El cambio de
+ * "hay" a "ya no hay" (o al revés) se sabe comparando con lo visto antes.
+ */
+export function novedadCircula(
+  auto: Auto,
+  previa: Vista | null,
+  conting: Contingencia,
+  ahora: Date,
+): { clave: string; titulo: string; cuerpo: string } | null {
+  if (auto.digito == null || !auto.holograma) return null;
+  const hoyK = fechaClave(ahora);
+  const d = manana(ahora);
+  const mananaK = fechaClave(d);
+  const porque = `Contingencia${conting.fase ? ` Fase ${conting.fase}` : ''}${conting.contaminante ? ` por ${conting.contaminante}` : ''}`;
+
+  if (conting.activa) {
+    const rM = conting.restricciones[mananaK];
+    const rH = conting.restricciones[hoyK];
+    if (rM && restringidoPorContingencia(auto.digito, auto.holograma, rM))
+      return {
+        clave: `${mananaK}:contingencia`,
+        titulo: 'Mañana no circulas: contingencia ambiental',
+        cuerpo: `${porque}: tu auto no circula el ${DIA[d.getDay()]} de ${rM.horario}. Planea otro transporte.`,
+      };
+    if (rH && restringidoPorContingencia(auto.digito, auto.holograma, rH) && ahora.getHours() < horasRestriccion(rH)[1])
+      return {
+        clave: `${hoyK}:contingencia`,
+        titulo: 'Hoy no circulas: contingencia ambiental',
+        cuerpo: `${porque}: tu auto no circula hoy de ${rH.horario}.`,
+      };
+    if (auto.holograma === 'exento') return null;
+    if (rM)
+      return {
+        clave: `${mananaK}:si`,
+        titulo: 'Mañana sí circulas',
+        cuerpo: `Sigue la contingencia${conting.contaminante ? ` por ${conting.contaminante}` : ''}, pero tu placa no está en la lista del ${DIA[d.getDay()]}.`,
+      };
+    if (previa && !previa.activa)
+      return {
+        clave: `activa:${conting.boletin?.numero ?? hoyK}`,
+        titulo: 'Se activó la contingencia ambiental',
+        cuerpo: `${porque}. La lista de quién no circula mañana suele salir a las 20:00: revísala en MapCity.`,
+      };
+    return null;
+  }
+  // Solo si se vio activa hace poco: abrir la app una semana después no es noticia
+  if (previa?.activa && ahora.getTime() - previa.t < 36 * 3600e3 && auto.holograma !== 'exento')
+    return {
+      clave: `fin:${previa.numero ?? hoyK}`,
+      titulo: 'Terminó la contingencia ambiental',
+      cuerpo: noCirculaElDia(auto, d)
+        ? `Mañana ${DIA[d.getDay()]} no circulas, pero por el Hoy No Circula de siempre.`
+        : `Mañana ${DIA[d.getDay()]} sí circulas.`,
+    };
+  return null;
+}
+
 /** Por qué no circula ese día (o null si sí circula). */
 export function motivoNoCircula(auto: Auto, fecha: Date, conting: Contingencia | null): 'normal' | 'contingencia' | null {
   if (auto.digito == null || !auto.holograma) return null;

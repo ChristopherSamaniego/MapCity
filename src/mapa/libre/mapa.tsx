@@ -10,11 +10,13 @@ import {
   Layer,
   Map,
   type MapRef,
+  OfflineManager,
   UserLocation,
   type ViewState,
 } from '@maplibre/maplibre-react-native';
-import { useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Dimensions, StyleSheet } from 'react-native';
+import { edificioEn } from '../edificio';
 import { AccionesContexto, FichaMapa, useFicha, VistaContexto } from '../contexto';
 import type { Coord, MapaProps, Region } from '../tipos';
 import { ROSA, useTema } from '../../ui/tema';
@@ -37,6 +39,9 @@ const regionDeVista = (v: ViewState): Region => {
   };
 };
 
+/** Lo que vas viendo del mapa se guarda en el teléfono para cuando no haya señal (de fábrica, solo 50 MB). */
+const MAPA_GUARDADO = 300 * 1024 * 1024;
+
 // ---------- Mapa ----------
 
 export function Mapa({
@@ -56,9 +61,14 @@ export function Mapa({
   const t = useTema();
   const mapa = useRef<MapRef>(null);
   const camara = useRef<CameraRef>(null);
+  const tamano = useRef<{ width: number; height: number } | null>(null);
   const [vista, setVista] = useState({ rumbo: 0, zoom: zoomDeRegion(initialRegion) });
   const { ficha, setFicha, acciones, fueMarcador } = useFicha();
   const estilo = useMemo(() => estiloMapa(noche, enfoque, tresD), [noche, enfoque, tresD]);
+
+  useEffect(() => {
+    OfflineManager.setMaximumAmbientCacheSize(MAPA_GUARDADO).catch(() => undefined);
+  }, []);
 
   useImperativeHandle(
     ref,
@@ -96,6 +106,14 @@ export function Mapa({
           zoom: v.zoom + DZ,
         };
       },
+      async centroPantalla() {
+        const s = tamano.current;
+        // El centro de la cámara puede no ser el de la pantalla (los márgenes al encuadrar una ruta)
+        const [longitude, latitude] = s
+          ? await mapa.current!.unproject([s.width / 2, s.height / 2])
+          : (await mapa.current!.getViewState()).center;
+        return { latitude, longitude };
+      },
     }),
     [],
   );
@@ -105,6 +123,7 @@ export function Mapa({
   const claveDestino = resaltar ? `${resaltar.latitude},${resaltar.longitude}` : null;
   const [hallado, setHallado] = useState<{ clave: string; edificio: GeoJSON.Feature } | null>(null);
   const edificio = hallado && hallado.clave === claveDestino ? hallado.edificio : null;
+  const faltaEdificio = !!resaltar && !edificio && vista.zoom >= 15; // más lejos, los mosaicos los juntan
   const buscando = useRef(false);
   const buscarEdificio = useCallback(async () => {
     if (!resaltar || !claveDestino || buscando.current || !mapa.current) return;
@@ -112,12 +131,8 @@ export function Mapa({
     try {
       const p = await mapa.current.project(lngLat(resaltar));
       const f = await mapa.current.queryRenderedFeatures(p, { layers: CAPA_EDIFICIOS });
-      const poli = f.find((x) => x.geometry.type === 'Polygon' || x.geometry.type === 'MultiPolygon');
-      if (poli)
-        setHallado({
-          clave: claveDestino,
-          edificio: { type: 'Feature', geometry: poli.geometry, properties: poli.properties ?? {} },
-        });
+      const suyo = edificioEn(f, resaltar);
+      if (suyo) setHallado({ clave: claveDestino, edificio: suyo });
     } catch {
       // el destino no está a la vista todavía
     } finally {
@@ -160,10 +175,13 @@ export function Mapa({
         onRegionDidChange={(e) => {
           setVista({ rumbo: e.nativeEvent.bearing, zoom: e.nativeEvent.zoom });
           onRegionChangeComplete?.(regionDeVista(e.nativeEvent));
-          if (resaltar && !edificio) buscarEdificio();
+          if (faltaEdificio) buscarEdificio();
         }}
         onDidFinishRenderingMapFully={() => {
-          if (resaltar && !edificio) buscarEdificio();
+          if (faltaEdificio) buscarEdificio();
+        }}
+        onLayout={(e) => {
+          tamano.current = e.nativeEvent.layout;
         }}
       >
         <Camera

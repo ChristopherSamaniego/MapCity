@@ -57,6 +57,7 @@ import {
   PanelGasolinera,
   PanelLlegada,
   PanelInicio,
+  type Acceso,
   PanelManejo,
   PanelResumen,
   PanelSemaforo,
@@ -64,11 +65,11 @@ import {
   Resumen,
   tituloGasolinera,
 } from './src/ui/paneles';
-import { estadoHoyNoCircula, hncEnViaje } from './src/motor/hoyNoCircula';
+import { estadoHoyNoCircula, hncEnViaje, tarjetaCircula, TARJETA_CARGANDO } from './src/motor/hoyNoCircula';
 import { recordatorios } from './src/motor/tramites';
 import { DetectorBaches } from './src/motor/baches';
 import { DetectorChoque } from './src/motor/choque';
-import { compararHoy, Rutina, rutinaAhora, textoHora, textoHoy, ViajeHecho } from './src/motor/rutinas';
+import { compararHoy, extraHoy, Rutina, rutinaAhora, textoHora, textoHoy, ViajeHecho } from './src/motor/rutinas';
 import { borrarEstacionado, cargarEstacionado, Estacionado, guardarEstacionado, LOCATEL } from './src/datos/estacionado';
 import { actualizarRutinas, borrarViajes, cargarViajes, completarViaje, registrarViaje } from './src/datos/frecuentes';
 import {
@@ -80,10 +81,11 @@ import {
   terminarCompartido,
 } from './src/datos/compartir';
 import { AvisoChoque } from './src/ui/choque';
+import { HojaLugar, PanelLugar, PanelUbicar, PinCentral } from './src/ui/lugares';
 import { AvisoPermiso, bienvenidaVista, marcarBienvenida, PantallaBienvenida } from './src/ui/bienvenida';
 import { cancelarParquimetro, cargarParquimetro, programarAvisosAuto, programarParquimetro } from './src/datos/avisos';
 import { cargarMedidos, detalleSemana, guardarMedido, resumenSemana, textoSemana, type ViajeMedido } from './src/datos/estadisticas';
-import { borrarRecientes } from './src/datos/lugaresGuardados';
+import { borrarRecientes, COLORES_LUGAR, type Fijo, lugarEn, type LugarGuardado, NOMBRE_FIJO } from './src/datos/lugaresGuardados';
 import type { Estacionamiento, Llegada } from './src/datos/servicios';
 import { actualizarBaches, capaBaches, guardarGolpe, subirGolpes } from './src/datos/baches';
 import { esDeNoche, ZONAS_ROBO, zonasRoboEnRuta } from './src/datos/robos';
@@ -96,9 +98,10 @@ import {
   ventana,
 } from './src/datos/movilizaciones';
 import { Contingencia } from './src/datos/contingencia';
+import { VIGENCIA } from './src/datos/circula';
 import { mejorSalida } from './src/nav/salida';
 import { actualizarAuto, autoDisponible } from './modules/mapcity-auto';
-import { Evento, ParadaLibre, Plan, Semaforo } from './src/motor/tipos';
+import { Evento, ParadaLibre, Plan, Punto, Semaforo } from './src/motor/tipos';
 import * as osm from './src/datos/osm';
 import {
   AJUSTES_INICIALES,
@@ -129,7 +132,7 @@ import {
   rumboDetector,
 } from './src/captura';
 import { desplazar, distancia } from './src/motor/geo';
-import { cercaDeLinea } from './src/nav/geometria';
+import { cercaDeLinea, formatoDuracion } from './src/nav/geometria';
 import { textoManiobra } from './src/nav/instrucciones';
 import { Navegador, Progreso } from './src/nav/navegador';
 import { esperaPromedio, SemaforoEnRuta, semaforosEnRuta } from './src/nav/semaforosEnRuta';
@@ -147,6 +150,15 @@ import {
 import { CDMX, QUIETO_FIN, SEG_ATENTO, V_AUTO, V_BLOQUEO, V_RUMBO_GPS, VOLVER_A_SEGUIR, camaraManejo, camaraVista, metrosRedondos, mitad, suavizarAngulo, type LimiteActual, type Viaje } from './src/principal/constantes';
 import { useDatosCiudad } from './src/principal/useDatosCiudad';
 import { useCapasVisibles } from './src/principal/capasVisibles';
+import { useLugares } from './src/principal/useLugares';
+import { AQUI, useViajesLugares } from './src/principal/useViajesLugares';
+import { cambiarMantenimiento, cargarMantenimiento } from './src/datos/mantenimiento';
+import { MANTENIMIENTO_INICIAL, pendientesAuto, type Mantenimiento } from './src/motor/mantenimiento';
+import { horaCorta } from './src/motor/horarios';
+import { actualizarFlujo, buscarFlujo, cargarFlujo, olvidarPendientes, subirFlujo } from './src/datos/flujo';
+import { estimarRuta, type TramoLento } from './src/motor/flujo';
+import { conTrafico, loQueFalta, paraLlegar, ritmoPropio, textoTrafico } from './src/motor/trafico';
+import { HAY_TRAFICO_VIVO, TraficoVivo } from './src/ui/traficoVivo';
 import { CapasMapa } from './src/principal/CapasMapa';
 import { styles } from './src/principal/estilos';
 
@@ -174,7 +186,11 @@ export default function App() {
   const [peligro, setPeligro] = useState<ReturnType<typeof peligroAdelante>>(null);
   const [limite, setLimite] = useState<LimiteActual | null>(null);
   const [avisosCamino, setAvisosCamino] = useState<string[]>([]);
-  const { clima, ubicacionAprox, contingencia, versionPrecios, agenda, capaMov } = useDatosCiudad(permiso);
+  const [buscando, setBuscando] = useState(false); // la lista del buscador está abierta
+  const misLugares = useLugares(region, setAviso); // Casa, Trabajo y los que agregues
+  const { clima, ubicacionAprox, contingencia: estadoConting, revisarCirculaYa, versionPrecios, agenda, capaMov } =
+    useDatosCiudad(permiso);
+  const contingencia = estadoConting.datos;
   const contingenciaRef = useRef<Contingencia | null>(null);
   contingenciaRef.current = contingencia;
   const climaRef = useRef<Clima | null>(null);
@@ -238,6 +254,7 @@ export default function App() {
   // Navegación
   const [destino, setDestino] = useState<Lugar | null>(null);
   const [opciones, setOpciones] = useState<InfoRuta[]>([]);
+  const [verTrafico, setVerTrafico] = useState(false);
   const [elegida, setElegida] = useState(0);
   const [cargandoRuta, setCargandoRuta] = useState(false);
   const [errorRuta, setErrorRuta] = useState(false);
@@ -251,9 +268,15 @@ export default function App() {
   const [rumboCoche, setRumboCoche] = useState(0);
   const navegador = useRef<Navegador | null>(null);
   const destinoRef = useRef<Lugar | null>(null);
-  // Parada en el camino (gasolinera): la ruta pasa por ahí; al recalcular se respeta hasta llegar a ella
-  const [parada, setParada] = useState<string | null>(null);
-  const paradaRef = useRef<Gasolinera | null>(null);
+  // Paradas en el camino que faltan (en orden): la ruta pasa por ellas; al recalcular se respetan
+  const [escalas, setEscalas] = useState<Lugar[]>([]);
+  const escalasRef = useRef<Lugar[]>([]);
+  const ponerEscalas = (xs: Lugar[]) => {
+    escalasRef.current = xs;
+    setEscalas(xs);
+  };
+  const [eligiendoParada, setEligiendoParada] = useState(false);
+  const [mantenimiento, setMantenimiento] = useState<Mantenimiento>(MANTENIMIENTO_INICIAL);
   const ajustesRef = useRef(ajustes);
   // La cámara sigue al coche hasta que mueves el mapa con el dedo; entonces te deja ver
   // y aparece "Recentrar". Vuelve sola tras un rato sin tocar el mapa, si vas en movimiento.
@@ -315,6 +338,7 @@ export default function App() {
   useEffect(() => {
     recargar();
     cargarAgregadosLocales().then(() => setVersionRemota((v) => v + 1));
+    cargarFlujo();
     cargarAjustes().then((a) => {
       setAjustes(a);
       setAjustesListos(true);
@@ -322,6 +346,7 @@ export default function App() {
     cargarEstacionado().then(setEstacionado);
     cargarViajes().then(setViajesHechos);
     cargarMedidos().then(setMedidos);
+    cargarMantenimiento().then(setMantenimiento);
     cargarParquimetro().then((pq) => setParquimetro(pq?.vence ?? null));
     // La primera vez se explica qué hace la app y qué datos usa antes de pedir la ubicación
     bienvenidaVista().then((vista) => (vista ? pedirUbicacion() : setVerBienvenida(true)));
@@ -344,8 +369,12 @@ export default function App() {
   // ---------- Viajes de siempre: rutinas y aviso semanal antes de la hora de salida ----------
   useEffect(() => {
     if (!ajustesListos) return;
-    actualizarRutinas(viajesHechos, ajustes.frecuentes).then((rs) => setRutinasHechas(ajustes.frecuentes ? rs : []));
-  }, [viajesHechos, ajustes.frecuentes, ajustesListos]);
+    // Los lugares con horario ya tienen su propio aviso de "sal a tiempo"
+    const conHorario = misLugares.lugares.filter((l) => l.horario?.dias.length);
+    actualizarRutinas(viajesHechos, ajustes.frecuentes, conHorario).then((rs) =>
+      setRutinasHechas(ajustes.frecuentes ? rs : []),
+    );
+  }, [viajesHechos, ajustes.frecuentes, ajustesListos, misLugares.lugares]);
 
   // Al tocar el aviso "¿Vas a ...?", se calcula la ruta a ese destino
   const respuestaAviso = Notifications.useLastNotificationResponse();
@@ -359,18 +388,22 @@ export default function App() {
       elegirDestino({ latitude: r.latitude, longitude: r.longitude, nombre: r.nombre, detalle: 'Viaje de siempre' });
   }, [respuestaAviso]);
 
-  // ---------- Avisos de la noche anterior (Hoy No Circula / contingencia) y de verificación ----------
+  // ---------- Avisos de Hoy No Circula, contingencia y verificación ----------
+  const fechaHoy = new Date(ahora).toDateString(); // si la app sigue abierta al otro día, se programan los que siguen
   useEffect(() => {
-    if (!ajustesListos) return;
+    if (!ajustesListos || !estadoConting.lista) return;
     programarAvisosAuto({ digito: ajustes.placa, holograma: ajustes.holograma }, contingencia, ajustes.avisoNoche).catch(
       () => undefined,
     );
-  }, [ajustesListos, ajustes.placa, ajustes.holograma, ajustes.avisoNoche, contingencia]);
+  }, [ajustesListos, estadoConting.lista, ajustes.placa, ajustes.holograma, ajustes.avisoNoche, contingencia, fechaHoy]);
 
   // ---------- Sincronización con el servidor (cada minuto) ----------
   const sincronizar = () => {
     subirPendientes();
     if (ajustesRef.current.baches) subirGolpes();
+    if (ajustesRef.current.flujo) subirFlujo();
+    const enCamino = navegador.current?.ruta;
+    if (enCamino) actualizarFlujo(enCamino.linea).then(() => navegador.current?.ruta === enCamino && medirTrafico(enCamino));
     const tareas = [actualizarRemotos(idsInteres.current)];
     if (zonaInteres.current) {
       const [s, w, n, e] = zonaInteres.current;
@@ -421,29 +454,6 @@ export default function App() {
     // Sin preguntar por el estado: al activarse solo, esta función puede traer un valor viejo
     cancelarParquimetro().catch(() => undefined);
     setParquimetro(null);
-    const hnc = estadoHoyNoCircula(
-      { digito: ajustesRef.current.placa, holograma: ajustesRef.current.holograma },
-      new Date(),
-      contingenciaRef.current,
-    );
-    const hoy = new Date().toDateString();
-    if (hnc.restringidoAhora && hncAvisado.current !== hoy) {
-      hncAvisado.current = hoy;
-      setTimeout(
-        () =>
-          setAviso(
-            hnc.porContingencia
-              ? '🌫️ Contingencia ambiental: hoy no circulas (Doble Hoy No Circula)'
-              : '🚫 Hoy no circulas (Hoy No Circula, 5:00 a 22:00)',
-          ),
-        6500,
-      );
-      hablar(
-          hnc.porContingencia
-            ? 'Atención: hay contingencia ambiental y según tu placa hoy no circulas'
-            : 'Atención: según tu placa, hoy no circulas',
-        );
-    }
     viaje.current = {
       inicio: Date.now(),
       metros: 0,
@@ -489,6 +499,9 @@ export default function App() {
         mediciones: Math.max(0, mediciones.current - v.medicionesInicio),
       };
       setResumen(r);
+      cambiarMantenimiento((m) => ({ ...m, km: m.km + r.km }))
+        .then(setMantenimiento)
+        .catch(() => undefined);
       guardarMedido({
         t: v.inicio,
         km: r.km,
@@ -516,10 +529,65 @@ export default function App() {
   };
 
   const ubicacionActual = async () => {
-    if (posicion) return posicion;
-    const ultima = await Location.getLastKnownPositionAsync();
-    return (ultima ?? (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }))).coords;
+    // `posicion` solo se actualiza al manejar: después se queda en el último punto del viaje
+    if (manejando && posicion) return posicion;
+    const reciente = await Location.getLastKnownPositionAsync({ maxAge: 60000, requiredAccuracy: 200 });
+    if (reciente) return reciente.coords;
+    const nueva = await Promise.race([
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null),
+      new Promise<null>((listo) => setTimeout(() => listo(null), 8000)),
+    ]);
+    const p = nueva ?? (await Location.getLastKnownPositionAsync());
+    if (!p) throw new Error('sin ubicación');
+    return p.coords;
   };
+
+  // ---------- Cuánto se tarda de verdad ----------
+  const ritmo = useMemo(() => ritmoPropio(viajesHechos), [viajesHechos]);
+  const ritmoRef = useRef(1);
+  ritmoRef.current = ritmo;
+  /** Lo medido en tus viajes a ese lugar ese día y a esa hora, si ya hay. */
+  const factorMedido = (hasta: Punto, salida: Date) => {
+    const min = salida.getHours() * 60 + salida.getMinutes();
+    const r = rutinasHechas.find(
+      (x) =>
+        x.factor != null && x.dias.includes(salida.getDay()) && Math.abs(x.min - min) <= 90 && distancia(x, hasta) < 300,
+    );
+    return r?.factor ?? null;
+  };
+  /** `base`: s de ruta y semáforos, sin tráfico. */
+  const tiempoParaLlegar = (base: number, hasta: Punto, llegada: Date) => {
+    const seg = paraLlegar(base, llegada, ritmo);
+    const f = factorMedido(hasta, new Date(llegada.getTime() - seg * 1000));
+    return f ? base * f : seg;
+  };
+  /** En camino: s que faltan para llegar. Solo usa refs: también la llama el GPS. */
+  const queFalta = (pr: Progreso) => {
+    let falta = pr.tiempoRestante;
+    let hecho = pr.hecho;
+    for (const s of semRutaRef.current) {
+      const w = esperaPromedio(planesRef.current.get(claveSentido(s.semaforo.id, s.sector)));
+      if (s.a > pr.a) falta += w;
+      else hecho += w;
+    }
+    return loQueFalta(falta, hecho, pr.desde, Date.now(), ritmoRef.current * razonRuta.current);
+  };
+  /** Cuánto tarda una ruta con lo que se ha medido; lo demás, con el tráfico de siempre. */
+  const evaluar = (ruta: Ruta, espera: number, salida: Date) => estimarRuta(ruta, espera, salida, ritmoRef.current, buscarFlujo);
+  // En camino: el tráfico medido en la ruta, para pintarlo y para la hora de llegada. Solo usa refs.
+  const [lentosNav, setLentosNav] = useState<TramoLento[]>([]);
+  const razonRuta = useRef(1);
+  const medirTrafico = (ruta: Ruta, sems = semRutaRef.current) => {
+    const espera = sems.reduce((t, s) => t + esperaPromedio(planesRef.current.get(claveSentido(s.semaforo.id, s.sector))), 0);
+    const ahoraMismo = new Date();
+    const est = evaluar(ruta, espera, ahoraMismo);
+    const razon = est.total / Math.max(1, conTrafico(ruta.duracion + espera, ahoraMismo, ritmoRef.current));
+    razonRuta.current = Math.min(2.5, Math.max(0.5, razon));
+    setLentosNav(est.lentos);
+  };
+  /** Espera a que bajen las velocidades de la ruta, pero no más de 2.5 s: sin ellas también se puede. */
+  const bajarTrafico = (lineas: Ruta['linea'][]) =>
+    Promise.race([Promise.all(lineas.map(actualizarFlujo)), new Promise((listo) => setTimeout(listo, 2500))]);
 
   const infoDe = (ruta: Ruta): InfoRuta => {
     const sems = semaforosEnRuta(ruta.linea, osm.enRectangulo);
@@ -535,7 +603,15 @@ export default function App() {
     ).filter((c) => cercaDeLinea(ruta.linea, c, 25) != null).length;
     const a = ajustesRef.current;
     const salida = Date.now();
-    const llegadaT = salida + (ruta.duracion + espera) * 1000;
+    const fin = ruta.linea.puntos[ruta.linea.puntos.length - 1];
+    // Manda lo de este momento; si no hay, lo que sueles tardar a ese lugar; si no, la estimación
+    const duraSaliendo = (cuando: Date) => {
+      const est = evaluar(ruta, espera, cuando);
+      const f = est.vivo >= 0.3 ? null : factorMedido(fin, cuando);
+      return { est, medido: f != null, total: f != null ? (ruta.duracion + espera) * f : est.total };
+    };
+    const { est, medido, total } = duraSaliendo(new Date(salida));
+    const llegadaT = salida + total * 1000;
     // Lluvia: si ya llueve o es probable en la próxima hora, se cuentan los sitios que se encharcan
     const cl = climaRef.current;
     const lluvia = cl?.lloviendo ? 'lloviendo' : cl && cl.probabilidadProxima >= 50 ? 'probable' : null;
@@ -550,6 +626,19 @@ export default function App() {
       ruta,
       semaforos: sems.length,
       espera,
+      total,
+      trafico: medido
+        ? 'Lo que sueles tardar'
+        : est.vivo >= 0.3
+          ? 'Con el tráfico de este momento'
+          : est.medido >= 0.3
+            ? 'Con velocidades medidas a esta hora'
+            : textoTrafico(new Date(salida)),
+      lentos: est.lentos,
+      pronostico: [0, 30, 60, 90, 120, 180].map((min) => {
+        const cuando = salida + min * 60000;
+        return { salida: cuando, total: min ? duraSaliendo(new Date(cuando)).total : total };
+      }),
       peligrosos,
       tianguis: tianguisEnRuta(ruta.linea).length,
       encharcamientos: lluvia ? encharcamientosEnRuta(ruta.linea).length : null,
@@ -569,8 +658,9 @@ export default function App() {
   };
 
   const elegirDestino = async (lugar: Lugar) => {
-    paradaRef.current = null;
-    setParada(null);
+    ponerEscalas([]);
+    setEligiendoParada(false);
+    misLugares.elegir(null);
     setSeleccionado(null);
     setGasElegida(null);
     setDestino(lugar);
@@ -581,6 +671,7 @@ export default function App() {
     try {
       const origen = await ubicacionActual();
       const rutas = await calcularRutas(origen, lugar);
+      await bajarTrafico(rutas.map((r) => r.linea));
       const info = rutas.map(infoDe);
       setOpciones(info);
       // OSRM no deja excluir calles: si la más rápida pasa por un tianguis puesto o una marcha y otra
@@ -625,7 +716,9 @@ export default function App() {
 
   const activarRuta = (ruta: Ruta) => {
     navegador.current = new Navegador(ruta);
-    setSemRuta(semaforosEnRuta(ruta.linea, osm.enRectangulo));
+    const sems = semaforosEnRuta(ruta.linea, osm.enRectangulo);
+    setSemRuta(sems);
+    medirTrafico(ruta, sems);
     anunciosRuta.current.clear();
   };
 
@@ -633,6 +726,7 @@ export default function App() {
     const info = opciones[elegida];
     if (!info) return;
     activarRuta(info.ruta);
+    setEligiendoParada(false);
     setOpciones([]);
     setNavegando(true);
     seguir(true);
@@ -646,7 +740,8 @@ export default function App() {
     viajeConDestino.current = true;
     if (destino && ajustesRef.current.frecuentes) {
       const salida = new Date();
-      viajeMedido.current = { t: salida.getTime(), est: info.ruta.duracion + info.espera };
+      // Con paradas no se mide cuánto tardas: contaría el tiempo que estuviste en ellas
+      viajeMedido.current = escalas.length ? null : { t: salida.getTime(), est: info.ruta.duracion + info.espera };
       registrarViaje(destino, destino.nombre, salida).then(setViajesHechos);
     }
     if (!manejando) await empezarManejo(false);
@@ -665,7 +760,7 @@ export default function App() {
           actualizarCompartido(
             c,
             u.p,
-            Date.now() + (progreso.tiempoRestante + esperaRestante) * 1000,
+            Date.now() + queFalta(progreso) * 1000,
             progreso.restante,
             true,
           );
@@ -677,7 +772,7 @@ export default function App() {
   };
 
   /** "Cargar gasolina en el camino": las más baratas sobre la ruta, con el tiempo extra del desvío. */
-  const buscarParada = async () => {
+  const buscarGasolina = async () => {
     const base = opciones[elegida];
     const dest = destinoRef.current;
     if (!base || !dest) return;
@@ -690,19 +785,27 @@ export default function App() {
     setCargandoRuta(true);
     try {
       const origen = await ubicacionActual();
-      const rutas = await Promise.all(candidatas.map((g) => calcularRutaPor(origen, g, dest).catch(() => null)));
+      // La gasolinera va entre las paradas que ya hay, según por dónde pasa la ruta
+      const con = (g: (typeof candidatas)[number]): Lugar[] => {
+        const antes = base.ruta.pasos.filter((s) => s.tipo === 'parada' && s.a < g.a).length;
+        const { latitude, longitude } = g;
+        const xs = [...escalas];
+        xs.splice(antes, 0, { latitude, longitude, nombre: `${tituloGasolinera(g)} · $${g[c].toFixed(2)}`, detalle: 'Gasolinera' });
+        return xs;
+      };
+      const rutas = await Promise.all(candidatas.map((g) => calcularRutaPor(origen, con(g), dest).catch(() => null)));
       const botones = candidatas.flatMap((g, i) => {
         const r = rutas[i];
         if (!r) return [];
-        const extra = Math.max(0, Math.round((r.duracion - base.ruta.duracion) / 60));
+        const info = infoDe(r);
+        const extra = Math.max(0, Math.round((info.total - base.total) / 60));
         const texto = `${tituloGasolinera(g)} · $${g[c].toFixed(2)} · +${extra} min`;
         return [
           {
             text: texto,
             onPress: () => {
-              paradaRef.current = g;
-              setParada(`Parada: ${texto}`);
-              setOpciones([infoDe(r)]);
+              ponerEscalas(con(g));
+              setOpciones([info]);
               setElegida(0);
             },
           },
@@ -721,16 +824,47 @@ export default function App() {
       setCargandoRuta(false);
     }
   };
-  const quitarParada = () => {
-    if (destinoRef.current) elegirDestino(destinoRef.current);
+  /** Cambia las paradas y vuelve a calcular la ruta. */
+  const cambiarEscalas = async (xs: Lugar[]) => {
+    const dest = destinoRef.current;
+    if (!dest || cargandoRuta) return;
+    if (!xs.length) return elegirDestino(dest);
+    setCargandoRuta(true);
+    try {
+      const origen = await ubicacionActual();
+      const ruta = await calcularRutaPor(origen, xs, dest);
+      if (!ruta) throw new Error('sin ruta');
+      await bajarTrafico([ruta.linea]);
+      if (destinoRef.current !== dest || navegador.current) return; // cambiaste de destino o ya saliste
+      ponerEscalas(xs);
+      setErrorRuta(false);
+      setOpciones([infoDe(ruta)]);
+      setElegida(0);
+      mapa.current?.fitToCoordinates([origen, ...xs, dest, ...ruta.linea.puntos.filter((_, i) => i % 10 === 0)], {
+        edgePadding: { top: 140, right: 50, bottom: 380, left: 50 },
+        animated: true,
+      });
+    } catch {
+      setAviso('No se pudo calcular la ruta con esa parada. Revisa tu conexión.');
+    } finally {
+      setCargandoRuta(false);
+    }
+  };
+  const agregarEscala = ({ latitude, longitude, nombre, detalle }: Lugar) => {
+    setEligiendoParada(false);
+    const dest = destinoRef.current;
+    if (!dest) return;
+    if ([...escalas, dest].some((x) => distancia(x, { latitude, longitude }) < 25)) return setAviso('Ese lugar ya está en tu ruta');
+    cambiarEscalas([...escalas, { latitude, longitude, nombre, detalle }]);
   };
 
   const cancelarDestino = () => {
-    paradaRef.current = null;
-    setParada(null);
+    ponerEscalas([]);
+    setEligiendoParada(false);
     setDestino(null);
     destinoRef.current = null;
     setOpciones([]);
+    setVerTrafico(false);
     setErrorRuta(false);
   };
 
@@ -754,8 +888,7 @@ export default function App() {
       const p = await ubicacionActual();
       const [ruta] = await calcularRutas(p, lugar, rumboCoche);
       if (!ruta) return;
-      paradaRef.current = null;
-      setParada(null);
+      ponerEscalas([]);
       setDestino(lugar);
       destinoRef.current = lugar;
       setOpciones([]);
@@ -775,8 +908,8 @@ export default function App() {
     ultimoRecalculo.current = Date.now();
     hablar('Recalculando ruta', 'ruta');
     try {
-      const par = paradaRef.current;
-      const ruta = par ? await calcularRutaPor(p, par, dest, rumbo) : (await calcularRutas(p, dest, rumbo))[0];
+      const faltan = escalasRef.current;
+      const ruta = faltan.length ? await calcularRutaPor(p, faltan, dest, rumbo) : (await calcularRutas(p, dest, rumbo))[0];
       if (ruta && navegador.current) activarRuta(ruta);
     } catch {
       // sin conexión: se reintenta en 15 s
@@ -1059,17 +1192,18 @@ export default function App() {
           const comp = compartidoRef.current;
           if (comp && !pr.llego) {
             // La hora de llegada que ve quien recibe el enlace incluye la espera en los semáforos que faltan
-            const espera = semRutaRef.current
-              .filter((s) => s.a > pr.a)
-              .reduce((t, s) => t + esperaPromedio(planesRef.current.get(claveSentido(s.semaforo.id, s.sector))), 0);
-            actualizarCompartido(comp, p, Date.now() + (pr.tiempoRestante + espera) * 1000, pr.restante);
+            actualizarCompartido(comp, p, Date.now() + queFalta(pr) * 1000, pr.restante);
           }
           anunciarManiobra(pr, v);
           // Parada hecha: estás junto a ella, o ya pasaste el punto de la ruta donde quedaba
-          if (paradaRef.current) {
-            const esc = nav.ruta.pasos.find((s) => s.tipo === 'parada');
-            if (distancia(p, paradaRef.current) < 80 || (!!esc && !pr.fueraDeRuta && pr.a > esc.a + 30))
-              paradaRef.current = null;
+          const [escala, ...demas] = escalasRef.current;
+          if (escala) {
+            const enRuta = nav.ruta.pasos.filter((s) => s.tipo === 'parada');
+            const esc = enRuta[enRuta.length - escalasRef.current.length];
+            if (distancia(p, escala) < 80 || (!!esc && !pr.fueraDeRuta && pr.a > esc.a + 30)) {
+              ponerEscalas(demas);
+              setAviso(`Parada: ${escala.nombre}`);
+            }
           }
           if (pr.fueraDeRuta) recalcular(p, rumbo);
           // Ya casi llegas y vas despacio (buscando lugar): te dice dónde dejar el auto
@@ -1088,6 +1222,7 @@ export default function App() {
             setSemRuta([]);
             setDestino(null);
             destinoRef.current = null;
+            ponerEscalas([]);
             // Ya llegaste: el modo manejo se apaga solo cuando dejes el auto (10 min sin moverte)
             setAutomatico(true);
           }
@@ -1244,7 +1379,42 @@ export default function App() {
     new Date(ahora),
     contingencia,
   );
-  const diaHoy = new Date(ahora).toDateString();
+  const revisadaEn = estadoConting.revisadaEn;
+  const contingenciaVigente = revisadaEn != null && ahora - revisadaEn < VIGENCIA;
+  const circula = !ajustesListos
+    ? TARJETA_CARGANDO
+    : tarjetaCircula(
+        { digito: ajustes.placa, holograma: ajustes.holograma },
+        hnc,
+        contingencia,
+        contingenciaVigente ? 'confirmada' : estadoConting.fallo ? 'sinDato' : 'revisando',
+        new Date(ahora),
+        revisadaEn,
+      );
+  // Manejando y no circulas: se avisa al empezar y también si cambia a medio viaje (dan las 5:00 o sale un boletín)
+  const noCirculas = hnc.restringidoAhora;
+  const porContingencia = hnc.porContingencia;
+  useEffect(() => {
+    if (!manejando || !noCirculas) return;
+    const hoy = new Date().toDateString();
+    if (hncAvisado.current === hoy) return;
+    hncAvisado.current = hoy;
+    setTimeout(
+      () =>
+        setAviso(
+          porContingencia
+            ? '🌫️ Contingencia ambiental: hoy no circulas (Doble Hoy No Circula)'
+            : '🚫 Hoy no circulas (Hoy No Circula, 5:00 a 22:00)',
+        ),
+      6500,
+    );
+    hablar(
+      porContingencia
+        ? 'Atención: hay contingencia ambiental y según tu placa hoy no circulas'
+        : 'Atención: según tu placa, hoy no circulas',
+    );
+  }, [manejando, noCirculas, porContingencia]);
+  const diaHoy = fechaHoy;
   const horaNotas = Math.floor(ahora / 300000); // cada 5 min
   // eslint-disable-next-line react-hooks/exhaustive-deps -- horaNotas hace que se revise cada 5 min
   const rutinaActual = useMemo(() => rutinaAhora(rutinasHechas, new Date(), ubicacionAprox), [rutinasHechas, ubicacionAprox, horaNotas]);
@@ -1261,7 +1431,10 @@ export default function App() {
       .then(([ruta]) => {
         if (!vivo || !ruta) return;
         const i = infoDeRef.current(ruta);
-        const h = compararHoy(rutinaActual, i.ruta.duracion + i.espera, {
+        const sinTrafico = i.ruta.duracion + i.espera;
+        // Si ya se midió cuánto tardas, compararHoy aplica eso; si no, el tráfico de siempre a esta hora
+        const hoy = rutinaActual.factor ? sinTrafico : conTrafico(sinTrafico, new Date(), ritmoRef.current);
+        const h = compararHoy(rutinaActual, hoy, {
           marchas: i.marchas.length,
           tianguis: i.tianguis,
           lluvia: i.lluvia,
@@ -1273,6 +1446,47 @@ export default function App() {
       vivo = false;
     };
   }, [rutinaActual, ubicacionAprox, manejando]);
+  // Cuánto tardas en llegar a tus lugares y a qué hora salir para llegar a tiempo
+  const sinPermisoAvisado = useRef(false);
+  const viajesLugares = useViajesLugares({
+    lugares: misLugares.lugares,
+    ubicacion: ubicacionAprox,
+    activo: ajustesListos && !manejando && !destino,
+    ahora,
+    auto: { digito: ajustes.placa, holograma: ajustes.holograma },
+    contingencia,
+    estimar: async (desde, hasta) => {
+      const [ruta] = await calcularRutas(desde, hasta);
+      if (!ruta) return null;
+      const i = infoDeRef.current(ruta);
+      const base = i.ruta.duracion + i.espera;
+      const seg = i.total;
+      return { seg, dura: (llegada) => tiempoParaLlegar(base, hasta, llegada), extra: extraHoy(seg, { marchas: i.marchas.length, tianguis: i.tianguis, lluvia: i.lluvia }) };
+    },
+    onSinPermiso: () => {
+      if (sinPermisoAvisado.current) return;
+      sinPermisoAvisado.current = true;
+      setAviso('Activa las notificaciones de MapCity para avisarte cuándo salir');
+    },
+  });
+  const accesos: Acceso[] = [
+    ...(['casa', 'trabajo'] as const).map((id) => misLugares.lugares.find((l) => l.id === id) ?? id),
+    ...misLugares.lugares.filter((l) => l.id !== 'casa' && l.id !== 'trabajo'),
+  ].map((l) => {
+    if (typeof l === 'string')
+      return { id: l, nombre: NOMBRE_FIJO[l], icono: l, color: COLORES_LUGAR[7], texto: 'Agregar', onPress: () => agregarLugar(l) };
+    const { id, latitude, longitude, nombre, detalle, icono, color } = l;
+    const aqui = !!ubicacionAprox && distancia(ubicacionAprox, l) < AQUI;
+    const s = viajesLugares.tiempos[id];
+    return {
+      id,
+      nombre,
+      icono,
+      color,
+      texto: aqui ? 'Estás aquí' : s ? `~${formatoDuracion(s)}` : '',
+      onPress: aqui ? undefined : () => elegirDestino({ latitude, longitude, nombre, detalle }),
+    };
+  });
   const semana = useMemo(() => resumenSemana(medidos), [medidos, diaHoy]);
   const notas = useMemo((): Nota[] => {
     const n: Nota[] = recordatorios({ digito: ajustes.placa, holograma: ajustes.holograma }, new Date()).map((r) => ({
@@ -1280,6 +1494,8 @@ export default function App() {
       texto: r.texto,
       urgente: r.urgente,
     }));
+    for (const p of pendientesAuto(mantenimiento))
+      n.push({ icono: 'llave', ...p, onPress: () => setVerAjustes(true) });
     if (estacionado) {
       const d = ubicacionAprox ? distancia(ubicacionAprox, estacionado) : null;
       const h = new Date(estacionado.t);
@@ -1296,7 +1512,21 @@ export default function App() {
         onPress: () => opcionesEstacionado(),
       });
     }
-    const rutina = rutinaActual;
+    const px = viajesLugares.proxima;
+    // Si ese lugar ya tiene su aviso de "sal a tiempo", no se repite como viaje de siempre
+    const rutina = rutinaActual && px && distancia(rutinaActual, px.lugar) < 300 ? null : rutinaActual;
+    if (px) {
+      const faltan = px.salida.getTime() - Date.now();
+      n.unshift({
+        icono: 'reloj',
+        texto: `${faltan > 60000 ? `Sal a las ${horaCorta(px.salida)}` : 'Sal ya'} para llegar a ${px.lugar.nombre} a las ${horaCorta(px.llegada)}`,
+        urgente: faltan < 10 * 60000,
+        onPress: () => {
+          const { latitude, longitude, nombre, detalle } = px.lugar;
+          elegirDestino({ latitude, longitude, nombre, detalle });
+        },
+      });
+    }
     if (rutina)
       n.unshift({
         icono: 'brujula',
@@ -1328,7 +1558,7 @@ export default function App() {
       // Los lunes, el resumen de la semana que pasó
       n.push({ icono: 'trofeo', texto: textoSemana(semana), onPress: () => Alert.alert('Tus últimos 7 días', detalleSemana(semana)) });
     return n;
-  }, [diaHoy, horaNotas, ajustes.placa, ajustes.holograma, agenda, estacionado, rutinaActual, hoyRutina, ubicacionAprox, parquimetro, semana, manejando]);
+  }, [diaHoy, horaNotas, ajustes.placa, ajustes.holograma, agenda, estacionado, rutinaActual, hoyRutina, ubicacionAprox, parquimetro, semana, manejando, mantenimiento, viajesLugares.proxima]);
 
   /** ¿Cuánto pagaste de parquímetro? Avisa 10 min antes de que se venza (notificación local). */
   const elegirParquimetro = () => {
@@ -1524,6 +1754,7 @@ export default function App() {
     const a = { ...ajustes, ...cambio };
     setAjustes(a);
     guardarAjustes(a);
+    if (cambio.flujo !== undefined) olvidarPendientes();
     if (cambio.frecuentes === false) {
       borrarViajes();
       setViajesHechos([]);
@@ -1547,10 +1778,10 @@ export default function App() {
     }
   };
   const confirmarAgregar = async () => {
-    const cam = await mapa.current?.getCamera();
-    if (!cam) return;
+    const centro = await mapa.current?.centroPantalla().catch(() => null);
+    if (!centro) return;
     setGuardandoSemaforo(true);
-    const r = await agregarSemaforo(cam.center);
+    const r = await agregarSemaforo(centro);
     setGuardandoSemaforo(false);
     if (r.tipo === 'existe') {
       setAviso(`Ya hay un semáforo a ${Math.round(r.distancia)} m de ese punto`);
@@ -1567,6 +1798,55 @@ export default function App() {
     } else setAviso(r.mensaje);
   };
 
+  // ---------- Tus lugares: Casa, Trabajo y los que agregues ----------
+  const verDeCerca = (p: { latitude: number; longitude: number }, duration = 600) =>
+    mapa.current?.animateCamera(
+      { center: { latitude: p.latitude, longitude: p.longitude }, heading: 0, pitch: 0, zoom: 18.5, altitude: 350 },
+      { duration },
+    );
+  const soltarSeleccion = () => {
+    setResumen(null);
+    setSeleccionado(null);
+    setGasElegida(null);
+    setAgregando(false);
+    misLugares.elegir(null);
+  };
+  const agregarLugar = async (id: Fijo | null) => {
+    soltarSeleccion();
+    let p: { latitude: number; longitude: number };
+    try {
+      p = await ubicacionActual();
+    } catch {
+      p = region;
+    }
+    misLugares.agregar(id, p);
+    verDeCerca(p);
+  };
+  const moverLugar = (l: LugarGuardado, desdeHoja: boolean) => {
+    soltarSeleccion();
+    misLugares.mover(l, desdeHoja);
+    verDeCerca(l);
+  };
+  const guardarDestino = () => {
+    if (!destino) return;
+    const { latitude, longitude, nombre, detalle } = destino;
+    cancelarDestino();
+    soltarSeleccion();
+    const enMapa = nombre === 'Punto en el mapa';
+    misLugares.agregar(null, { latitude, longitude }, { nombre: enMapa ? '' : nombre.slice(0, 30), detalle: enMapa ? '' : detalle });
+    verDeCerca({ latitude, longitude });
+  };
+  const confirmarLugar = async () => {
+    const p = await mapa.current?.centroPantalla().catch(() => null);
+    if (p) await misLugares.confirmarPunto(p);
+  };
+  // Al empezar a manejar se deja de editar: la cámara sigue al coche y la pantalla se bloquea
+  const { cancelar: cancelarLugar } = misLugares;
+  useEffect(() => {
+    if (manejando) cancelarLugar();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [manejando]);
+
   const recentrar = () => {
     seguir(true);
     const u = ultimaPos.current;
@@ -1580,16 +1860,34 @@ export default function App() {
   const centrarEnMi = async () => {
     try {
       const p = await ubicacionActual();
-      mapa.current?.animateCamera(camaraVista(p), { duration: 600 });
+      if (misLugares.ubicando) verDeCerca(p);
+      else mapa.current?.animateCamera(camaraVista(p), { duration: 600 });
     } catch {
       // sin ubicación
     }
   };
 
+  // Al abrir, el mapa va a donde estás (una vez, y solo si todavía no lo has movido)
+  const centradoInicial = useRef(false);
+  const mapaListo = !!fuentes || !!errorFuentes;
+  useEffect(() => {
+    if (centradoInicial.current || !permiso || !mapaListo) return;
+    centradoInicial.current = true;
+    if (manejando || destinoRef.current) return;
+    ubicacionActual()
+      .then((p) => {
+        if (!ultimoGesto.current && !destinoRef.current)
+          mapa.current?.animateCamera(camaraVista(p), { duration: 600 });
+      })
+      .catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- una sola vez, al tener permiso y mapa
+  }, [permiso, mapaListo]);
+
   const bloqueado = manejando && velocidad > V_BLOQUEO;
   // Manejando o viendo rutas: mapa sin negocios ni edificios, para que resalten calles y ruta
   const enfoque = manejando || navegando || opciones.length > 0;
   const tema = noche ? NOCHE : OSCURO;
+  const modoBuscador = misLugares.ubicando ? 'ubicar' : eligiendoParada ? 'parada' : 'ir';
 
   if (!fuentes && !errorFuentes) return null;
 
@@ -1609,14 +1907,17 @@ export default function App() {
             ultimoGesto.current = Date.now();
             if (siguiendoRef.current) seguir(false);
           }}
-          onPress={() => {
+          onPress={(c) => {
+            if (misLugares.ubicando) return verDeCerca(c, 350);
             setSeleccionado(null);
             setGasElegida(null);
+            misLugares.elegir(null);
           }}
           onLongPress={(c) =>
+            !misLugares.edicion &&
             !navegando &&
             !bloqueado &&
-            elegirDestino({
+            (eligiendoParada ? agregarEscala : elegirDestino)({
               nombre: 'Punto en el mapa',
               detalle: `${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)}`,
               ...c,
@@ -1649,7 +1950,18 @@ export default function App() {
             versionPrecios={versionPrecios}
             setGasElegida={setGasElegida}
             llegada={llegada}
+            lugares={misLugares.edicion ? misLugares.lugares.filter((l) => l.id !== misLugares.edicion!.lugar.id) : misLugares.lugares}
+            paradas={escalas}
+            onLugar={
+              manejando || destino || agregando || misLugares.edicion
+                ? undefined
+                : (l) => {
+                    soltarSeleccion();
+                    misLugares.elegir(l.id);
+                  }
+            }
             lineaNavegando={navegando ? lineaNavegando : null}
+            lentosNav={lentosNav}
             onAcercar={(r) => mapa.current?.animateToRegion(r)}
           />
         </Mapa>
@@ -1658,10 +1970,23 @@ export default function App() {
           <BannerManiobra progreso={progreso} />
         ) : (
           !bloqueado &&
-          !destino && <Buscador cerca={posicion} onElegir={elegirDestino} onAjustes={() => setVerAjustes(true)} />
+          (!destino || eligiendoParada) && (
+            <Buscador
+              key={modoBuscador}
+              cerca={posicion ?? ubicacionAprox}
+              lugares={misLugares.lugares}
+              modo={modoBuscador}
+              onCerrar={eligiendoParada ? () => setEligiendoParada(false) : undefined}
+              onAbierto={setBuscando}
+              onElegir={misLugares.ubicando ? (l) => verDeCerca(l) : eligiendoParada ? agregarEscala : elegirDestino}
+              onAjustes={() => setVerAjustes(true)}
+              onAgregarLugar={manejando || eligiendoParada ? undefined : agregarLugar}
+              onEditarLugar={manejando || eligiendoParada ? undefined : misLugares.editar}
+            />
+          )
         )}
 
-        {manejando && !siguiendo && opciones.length === 0 && (
+        {!buscando && manejando && !siguiendo && opciones.length === 0 && (
           <Pressable
             style={[styles.recentrar, { backgroundColor: tema.fondo }, elevacion(tema, 8)]}
             onPress={recentrar}
@@ -1672,7 +1997,7 @@ export default function App() {
           </Pressable>
         )}
 
-        {!manejando && !destino && permiso && (
+        {!buscando && !manejando && !destino && permiso && (
           <Pressable
             style={[styles.botonUbicar, { backgroundColor: tema.fondo }, elevacion(tema, 6)]}
             onPress={centrarEnMi}
@@ -1682,7 +2007,7 @@ export default function App() {
           </Pressable>
         )}
 
-        {!manejando && !destino && !agregando && (
+        {!buscando && !manejando && !destino && !agregando && !misLugares.edicion && (
           <Pressable
             style={[styles.botonUbicar, styles.botonAgregar, { backgroundColor: tema.fondo }, elevacion(tema, 6)]}
             onPress={empezarAgregar}
@@ -1694,6 +2019,8 @@ export default function App() {
             </View>
           </Pressable>
         )}
+
+        {misLugares.ubicando && !bloqueado && <PinCentral lugar={misLugares.edicion!.lugar} />}
 
         {agregando && (
           <View style={styles.mira} pointerEvents="none">
@@ -1718,7 +2045,15 @@ export default function App() {
           </View>
         )}
 
-        {agregando ? (
+        {misLugares.ubicando && !bloqueado ? (
+          <PanelUbicar
+            lugar={misLugares.edicion!.lugar}
+            direccion={misLugares.direccion}
+            guardando={misLugares.guardando}
+            onAqui={confirmarLugar}
+            onCancelar={misLugares.cancelarMapa}
+          />
+        ) : agregando ? (
           <PanelAgregar
             guardando={guardandoSemaforo}
             onAgregar={confirmarAgregar}
@@ -1735,6 +2070,7 @@ export default function App() {
           <PanelNavegacion
             progreso={progreso}
             semaforos={proximosRuta}
+            tiempo={queFalta(progreso)}
             esperaRestante={esperaRestante}
             bloqueado={bloqueado}
             consejo={consejo}
@@ -1756,9 +2092,18 @@ export default function App() {
             onIniciar={iniciarNavegacion}
             onCancelar={cancelarDestino}
             llegada={llegada ? textoLlegada(llegada) : null}
-            parada={parada}
-            onParada={buscarParada}
-            onQuitarParada={quitarParada}
+            paradas={escalas}
+            eligiendoParada={eligiendoParada}
+            onParada={escalas.length < 4 ? () => setEligiendoParada((x) => !x) : undefined}
+            onGasolina={escalas.length < 4 && !escalas.some((x) => x.detalle === 'Gasolinera') ? buscarGasolina : undefined}
+            onSubirParada={(i) => {
+              const xs = [...escalas];
+              [xs[i - 1], xs[i]] = [xs[i], xs[i - 1]];
+              cambiarEscalas(xs);
+            }}
+            onQuitarParada={(i) => cambiarEscalas(escalas.filter((_, j) => j !== i))}
+            onGuardarLugar={manejando || lugarEn(misLugares.lugares, destino) ? undefined : guardarDestino}
+            onTrafico={HAY_TRAFICO_VIVO && !bloqueado ? () => setVerTrafico(true) : undefined}
           />
         ) : manejando ? (
           <PanelManejo
@@ -1778,6 +2123,19 @@ export default function App() {
           />
         ) : resumen ? (
           <PanelResumen resumen={resumen} onCerrar={() => setResumen(null)} onAgregar={empezarAgregar} />
+        ) : misLugares.elegido ? (
+          <PanelLugar
+            lugar={misLugares.elegido}
+            distancia={ubicacionAprox ? distancia(ubicacionAprox, misLugares.elegido) : null}
+            onIr={() => {
+              const { latitude, longitude, nombre, detalle } = misLugares.elegido!;
+              misLugares.elegir(null);
+              elegirDestino({ latitude, longitude, nombre, detalle });
+            }}
+            onMover={() => moverLugar(misLugares.elegido!, false)}
+            onEditar={() => misLugares.editar(misLugares.elegido!)}
+            onCerrar={() => misLugares.elegir(null)}
+          />
         ) : gasElegida ? (
           <PanelGasolinera
             estacion={gasElegida}
@@ -1805,9 +2163,15 @@ export default function App() {
           />
         ) : (
           <PanelInicio
-            hnc={hnc}
+            accesos={accesos}
+            circula={circula}
             clima={clima}
-            contingencia={contingencia}
+            onCircula={() => {
+              if (circula.tono === 'neutro') revisarCirculaYa();
+              else if (circula.tono !== 'acento' && contingencia?.activa && contingencia.boletin)
+                Linking.openURL(contingencia.boletin.url).catch(() => undefined);
+              else setVerAjustes(true);
+            }}
             notas={notas}
             gas={gasBarata}
             combustible={combustible}
@@ -1829,6 +2193,12 @@ export default function App() {
             deOtros: servidorConfigurado ? todos.length - eventos.length : null,
           }}
           semana={semana ? detalleSemana(semana) : null}
+          mantenimiento={mantenimiento}
+          onMantenimiento={(cambio) => {
+            cambiarMantenimiento(cambio)
+              .then(setMantenimiento)
+              .catch(() => undefined);
+          }}
           cerca={ubicacionAprox}
           onBorrarRecientes={() => {
             borrarRecientes();
@@ -1837,6 +2207,22 @@ export default function App() {
           onCambiar={cambiarAjuste}
           onCerrar={() => setVerAjustes(false)}
         />
+        <HojaLugar
+          lugar={misLugares.edicion?.paso === 'datos' && !bloqueado ? misLugares.edicion.lugar : null}
+          nuevo={!!misLugares.edicion?.nuevo}
+          otros={misLugares.lugares.filter((l) => l.id !== misLugares.edicion?.lugar.id)}
+          onGuardar={misLugares.guardarDatos}
+          onMover={(l) => moverLugar(l, true)}
+          onEliminar={misLugares.eliminar}
+          onCancelar={misLugares.cancelar}
+        />
+        {verTrafico && !bloqueado && destino && opciones[elegida] && (
+          <TraficoVivo
+            puntos={opciones[elegida].ruta.linea.puntos}
+            nombre={destino.nombre}
+            onCerrar={() => setVerTrafico(false)}
+          />
+        )}
         <AvisoChoque
           desde={choque}
           posicion={ultimaPos.current?.p ?? posicion}
@@ -1845,7 +2231,7 @@ export default function App() {
         />
         {permisoNegado && !verBienvenida && !manejando && <AvisoPermiso onCerrar={() => setPermisoNegado(false)} />}
         <PantallaBienvenida visible={verBienvenida} onContinuar={terminarBienvenida} />
-        <StatusBar style={noche ? 'light' : 'dark'} />
+        <StatusBar style="light" />
       </View>
     </TemaContexto.Provider>
   );

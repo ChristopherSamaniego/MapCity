@@ -26,7 +26,7 @@ const PUNTOS: { icono: NombreIcono; titulo: string; texto: string }[] = [
     icono: 'listo',
     titulo: 'Anónimo',
     texto:
-      'Sin cuenta ni nombre. Al servidor solo sube el semáforo, el sentido, la hora y la espera. Tus lugares, viajes y dónde dejaste el auto se quedan en tu teléfono.',
+      'Sin cuenta ni nombre. Al servidor solo sube qué tan rápido avanza cada calle, los baches y, en cada semáforo, el sentido, la hora y la espera. Nunca desde dónde sales ni a dónde llegas: tus lugares y viajes se quedan en tu teléfono.',
   },
   {
     icono: 'alerta',

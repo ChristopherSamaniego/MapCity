@@ -8,15 +8,19 @@
 
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
-import { agregarEventos, agregarParadas } from './datos/almacen';
+import { agregarEventos, agregarParadas, cargarAjustes } from './datos/almacen';
+import { avisarCircula } from './datos/circula';
+import { guardarFlujo, registrarFlujo, subirFlujo } from './datos/flujo';
 import * as osm from './datos/osm';
 import { subirPendientes } from './datos/sincronizacion';
 import { Detector, Muestra } from './motor/detector';
+import { MedidorFlujo } from './motor/flujo';
 import { Evento } from './motor/tipos';
 
 const TAREA = 'mapcity-captura-gps';
 
 let detector: Detector | null = null;
+let medidor: MedidorFlujo | null = null; // qué tan rápido avanza cada calle
 let ultimaSubida = 0;
 const oyentes = new Set<(ev: Evento[]) => void>();
 
@@ -42,11 +46,14 @@ const PRECISION_MAX = 50; // m: lecturas peores (rebote entre edificios, túnel)
 /** Pasa muestras por el detector y guarda lo que salga. */
 export async function procesar(locs: Location.LocationObject[]): Promise<void> {
   detector ??= new Detector(osm.cercanos);
+  medidor ??= new MedidorFlujo();
   const orden = locs
     .filter((l) => l.coords.accuracy == null || l.coords.accuracy <= PRECISION_MAX)
     .sort((a, b) => a.timestamp - b.timestamp);
   const eventos = orden.flatMap((l) => detector!.procesar(aMuestra(l)));
   const paradas = detector.tomarParadas();
+  const flujo = orden.flatMap((l) => medidor!.procesar(aMuestra(l)));
+  if (flujo.length) await registrarFlujo(flujo);
   if (eventos.length) await agregarEventos(eventos);
   if (paradas.length) await agregarParadas(paradas);
   if (eventos.length || paradas.length) oyentes.forEach((fn) => fn(eventos));
@@ -54,6 +61,8 @@ export async function procesar(locs: Location.LocationObject[]): Promise<void> {
   if (Date.now() - ultimaSubida > 120000) {
     ultimaSubida = Date.now();
     subirPendientes();
+    cargarAjustes().then((a) => (a.flujo ? subirFlujo() : undefined));
+    avisarCircula().catch(() => undefined); // la contingencia puede cambiar a medio viaje
   }
 }
 
@@ -67,6 +76,7 @@ export type Modo = 'fondo' | 'primer_plano';
 /** Intenta el modo en segundo plano; si no se puede, devuelve 'primer_plano'. */
 export async function iniciarCaptura(): Promise<Modo> {
   detector = new Detector(osm.cercanos);
+  medidor = new MedidorFlujo();
   try {
     const { status } = await Location.requestBackgroundPermissionsAsync();
     if (status !== 'granted') return 'primer_plano';
@@ -97,6 +107,8 @@ export async function detenerCaptura(): Promise<void> {
     // no estaba activa
   }
   detector = null;
+  medidor = null; // con él se van los últimos 500 m: nadie sabe a dónde llegaste
+  guardarFlujo();
   subirPendientes();
 }
 

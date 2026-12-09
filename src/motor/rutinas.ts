@@ -103,6 +103,19 @@ const POR_MARCHA = 6 * 60;
 const POR_TIANGUIS = 3 * 60;
 const LLUVIA = { lloviendo: 0.2, probable: 0.08 } as const;
 
+function costosHoy(base: number, x: ExtrasHoy) {
+  return {
+    porMarchas: Math.min(2, x.marchas) * POR_MARCHA,
+    porTianguis: Math.min(2, x.tianguis) * POR_TIANGUIS,
+    porLluvia: x.lluvia ? base * LLUVIA[x.lluvia] : 0,
+  };
+}
+/** Segundos que hoy alarga un viaje de `base` segundos. */
+export function extraHoy(base: number, x: ExtrasHoy): number {
+  const c = costosHoy(base, x);
+  return c.porMarchas + c.porTianguis + c.porLluvia;
+}
+
 export interface HoyRutina {
   extra: number; // s más (o menos, si es negativo) que lo normal
   salida: number; // minuto del día al que conviene salir para llegar a la hora de siempre
@@ -115,9 +128,7 @@ export interface HoyRutina {
  */
 export function compararHoy(r: Rutina, estimado: number, x: ExtrasHoy): HoyRutina {
   const base = estimado * (r.factor ?? 1);
-  const porMarchas = Math.min(2, x.marchas) * POR_MARCHA;
-  const porTianguis = Math.min(2, x.tianguis) * POR_TIANGUIS;
-  const porLluvia = x.lluvia ? base * LLUVIA[x.lluvia] : 0;
+  const { porMarchas, porTianguis, porLluvia } = costosHoy(base, x);
   const hoy = base + porMarchas + porTianguis + porLluvia;
   const normal = r.duracion ?? base;
   const extra = hoy - normal;

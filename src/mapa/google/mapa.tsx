@@ -48,6 +48,9 @@ export function Mapa({
         const c = await mapa.current!.getCamera();
         return { center: c.center, heading: c.heading, pitch: c.pitch, zoom: c.zoom ?? 16, altitude: c.altitude };
       },
+      async centroPantalla() {
+        return (await mapa.current!.getCamera()).center;
+      },
     }),
     [],
   );

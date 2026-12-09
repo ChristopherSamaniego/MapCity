@@ -1,4 +1,4 @@
--- Endurecimiento. PENDIENTE: pedido por el usuario el 2026-12-09, todavía sin aplicar.
+-- Endurecimiento. Aplicada en Supabase el 2026-12-09 desde el editor SQL.
 --  1) La tabla de eventos ya no acepta escrituras directas: todo pasa por las funciones, que validan.
 --  2) Límites por conexión: cuántos datos puede mandar una misma conexión por hora. La conexión se guarda
 --     como un resumen (md5) de la IP con una sal secreta que cambia cada día: no se guarda la IP.

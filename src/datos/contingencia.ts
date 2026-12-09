@@ -26,20 +26,20 @@ export interface Contingencia {
     url: string;
   } | null;
   restricciones: Record<string, RestriccionContingencia>; // por fecha AAAA-MM-DD
-  error?: string;
 }
 
 const URL_BASE = process.env.EXPO_PUBLIC_SUPABASE_URL;
 const LLAVE = process.env.EXPO_PUBLIC_SUPABASE_KEY;
 const PORTADA = 'https://www.aire.cdmx.gob.mx/default.php';
 
-async function conTiempo(url: string, init: RequestInit = {}, ms = 12000): Promise<Response> {
+/** Pide y lee una página con límite de tiempo. Sin caché: lo que importa es lo de este momento. */
+async function conTiempo<T>(url: string, leer: (r: Response) => Promise<T>, ms: number, headers?: Record<string, string>) {
   const control = new AbortController();
   const t = setTimeout(() => control.abort(), ms);
   try {
-    const r = await fetch(url, { ...init, signal: control.signal });
+    const r = await fetch(url, { headers, cache: 'no-store', signal: control.signal });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return r;
+    return await leer(r);
   } finally {
     clearTimeout(t);
   }
@@ -47,13 +47,15 @@ async function conTiempo(url: string, init: RequestInit = {}, ms = 12000): Promi
 
 /** Solo la portada: hay contingencia si enlaza un comunicado y su banner no dice que se suspendió. */
 async function desdePortada(): Promise<Contingencia> {
-  const html = await (await conTiempo(PORTADA)).text();
+  const html = await conTiempo(PORTADA, (r) => r.text(), 10000);
+  // Una página de mantenimiento no es lo mismo que "no hay contingencia"
+  if (!/slideshow/i.test(html)) throw new Error('portada inesperada');
   const liga = html.match(/contingencias\/notas\/(comunicado(\d+)_\d+\.pdf)/i);
   const banner = html.match(/contingencias\/banners\/([^/'"]+)\/([^/'"]+)\/([^/'"]+)\/banner/i);
-  const activa = !!liga && !!banner && !/SUSPEN/i.test(banner[3]);
+  const activa = !!liga && !/SUSPEN/i.test(banner?.[3] ?? '');
   return {
     activa,
-    fase: activa ? (/FASE ?2|FASEII/i.test(banner![1]) ? 'II' : 'I') : null,
+    fase: activa ? (/FASE ?2|FASEII/i.test(banner?.[1] ?? '') ? 'II' : 'I') : null,
     contaminante: banner ? banner[2].toLowerCase() : null,
     titulo: null,
     boletin: liga
@@ -68,20 +70,32 @@ async function desdePortada(): Promise<Contingencia> {
   };
 }
 
+export interface Consulta {
+  datos: Contingencia;
+  t: number; // cuándo se revisó en aire.cdmx.gob.mx (ms)
+  completa: boolean; // false = solo la portada: sin la lista de placas
+}
+
 /** Estado actual de la contingencia, o null si no se pudo consultar. */
-export async function consultarContingencia(): Promise<Contingencia | null> {
+export async function consultarContingencia(): Promise<Consulta | null> {
+  const ahora = Date.now();
   if (URL_BASE && LLAVE) {
     try {
-      const r = await conTiempo(`${URL_BASE}/functions/v1/contingencia`, {
-        headers: { apikey: LLAVE },
-      });
-      return (await r.json()) as Contingencia;
+      const { revisado, error, ...datos } = await conTiempo(
+        `${URL_BASE}/functions/v1/contingencia`,
+        (r) => r.json() as Promise<Contingencia & { revisado?: string; error?: string }>,
+        7000,
+        { apikey: LLAVE },
+      );
+      const t = revisado ? Math.min(ahora, Date.parse(revisado)) : ahora;
+      // Con error, el servidor manda lo último que supo: mejor se revisa la portada
+      if (!error) return { datos, t, completa: true };
     } catch {
       // se intenta directo con la portada
     }
   }
   try {
-    return await desdePortada();
+    return { datos: await desdePortada(), t: ahora, completa: false };
   } catch {
     return null;
   }

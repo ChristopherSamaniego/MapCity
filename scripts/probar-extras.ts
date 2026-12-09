@@ -3,15 +3,29 @@
 
 import { DetectorBaches } from '../src/motor/baches';
 import { recordatorios, textoPeriodos } from '../src/motor/tramites';
-import { hncEnViaje, motivoNoCircula } from '../src/motor/hoyNoCircula';
+import {
+  type Auto,
+  estadoHoyNoCircula,
+  hncEnViaje,
+  motivoNoCircula,
+  novedadCircula,
+  type Revision,
+  tarjetaCircula,
+} from '../src/motor/hoyNoCircula';
 import { resumenSemana, textoSemana, ViajeMedido } from '../src/datos/estadisticas';
-import { conReciente } from '../src/datos/lugaresGuardados';
+import { conLugar, conReciente, lugarEn, lugarNuevo, migrarFijos, sinLugar } from '../src/datos/lugaresGuardados';
+import { edificioEn } from '../src/mapa/edificio';
+import { proximas, textoDias, textoHora12 } from '../src/motor/horarios';
+import { conTablero, faltan, leerFecha, MANTENIMIENTO_INICIAL, type Mantenimiento, pendientesAuto } from '../src/motor/mantenimiento';
 import { gasolinerasSobreRuta, GASOLINERAS } from '../src/datos/servicios';
+import { desplazar } from '../src/motor/geo';
 import { crearLinea } from '../src/nav/geometria';
 import type { Contingencia } from '../src/datos/contingencia';
 import { esCuota, PasoOsrm } from '../src/nav/servicios';
 import { costoGasolina } from '../src/datos/servicios';
 import { DetectorChoque } from '../src/motor/choque';
+import { CUADRO, type DatoFlujo, estimarRuta, franja, MedidorFlujo } from '../src/motor/flujo';
+import { conTrafico, factorHora, loQueFalta, paraLlegar, ritmoPropio } from '../src/motor/trafico';
 import { compararHoy, rutinaAhora, rutinas, textoHoy, ViajeHecho } from '../src/motor/rutinas';
 import { LIMITES_CAPA, LIMITES_VISTAS, marcadores } from '../src/ui/marcadores';
 import { descubrir } from '../src/motor/descubridor';
@@ -199,6 +213,54 @@ revisar(
   motivoNoCircula({ digito: 5, holograma: '0' }, new Date(2026, 11, 14), null) === null,
 );
 
+// ---------- La tarjeta "¿circulo hoy?" y sus avisos ----------
+{
+  // El boletín real del 9 de diciembre de 2026 (miércoles)
+  const real: Contingencia = {
+    activa: true,
+    fase: 'I',
+    contaminante: 'ozono',
+    titulo: null,
+    boletin: { numero: 63, fecha: '2026-12-09', hora: '15:00', url: '' },
+    restricciones: {
+      '2026-12-09': {
+        reglas: { '00': [3, 4], '0': [3, 4], '1': [1, 3, 4, 5, 7, 9], '2': [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] },
+        engomado: 'rojo',
+        horario: '5:00 a 22:00',
+      },
+    },
+  };
+  const sin: Contingencia = { ...real, activa: false, fase: null, contaminante: null, restricciones: {} };
+  const mie = (h: number) => new Date(2026, 11, 9, h);
+  const impar = { digito: 5, holograma: '1' as const };
+  const par = { digito: 8, holograma: '1' as const };
+  const tarjeta = (a: Auto, c: Contingencia | null, r: Revision, t = mie(12)) =>
+    tarjetaCircula(a, estadoHoyNoCircula(a, t, c), c, r, t, c ? t.getTime() : null);
+  revisar('al abrir, sin saber de la contingencia: nunca verde', tarjeta(impar, null, 'revisando').tono === 'neutro');
+  revisar('sin internet: lo dice, no sale verde', tarjeta(impar, null, 'sinDato').tono === 'neutro');
+  revisar('con lo guardado pero sin confirmar: no sale amarillo', tarjeta(par, real, 'revisando').tono === 'neutro');
+  revisar('con contingencia y en la lista: rojo, aun sin confirmar', tarjeta(impar, real, 'revisando').tono === 'rojo');
+  revisar('con contingencia y fuera de la lista: amarillo', tarjeta(par, real, 'confirmada').tono === 'ambar');
+  revisar('confirmado sin contingencia: verde', tarjeta(par, sin, 'confirmada').tono === 'verde');
+  revisar('no circulas más tarde (4:00): no sale verde', tarjeta({ digito: 3, holograma: '1' }, sin, 'confirmada', mie(4)).tono === 'ambar');
+  revisar('eléctrico: verde sin esperar', tarjeta({ digito: 3, holograma: 'exento' }, null, 'revisando').tono === 'verde');
+  revisar('sin placa: pide configurarla', tarjeta({ digito: null, holograma: null }, real, 'confirmada').tono === 'acento');
+
+  const ayer = { activa: false, numero: 57, t: mie(8).getTime() };
+  const antes = { activa: true, numero: 63, t: mie(8).getTime() };
+  const conLista = (reglas: number[]): Contingencia => ({
+    ...real,
+    restricciones: { ...real.restricciones, '2026-12-10': { reglas: { '1': reglas }, engomado: null, horario: '5:00 a 22:00' } },
+  });
+  revisar('avisa: hoy no circulas', novedadCircula(impar, null, real, mie(6))?.clave === '2026-12-09:contingencia');
+  revisar('avisa: se activó (y hoy sí circulas)', novedadCircula(par, ayer, real, mie(16))?.clave === 'activa:63');
+  revisar('no repite si ya se sabía', novedadCircula(par, antes, real, mie(16)) === null);
+  revisar('avisa: mañana no circulas', novedadCircula(par, antes, conLista([8]), mie(20))?.titulo.startsWith('Mañana no') === true);
+  revisar('avisa: mañana sí circulas', novedadCircula(par, antes, conLista([1]), mie(20))?.clave === '2026-12-10:si');
+  revisar('avisa: terminó la contingencia', novedadCircula(par, antes, sin, mie(19))?.clave === 'fin:63');
+  revisar('terminó hace una semana: no es noticia', novedadCircula(par, { ...antes, t: mie(8).getTime() - 7 * 86400e3 }, sin, mie(19)) === null);
+}
+
 // ---------- Resumen semanal ----------
 const hoySem = new Date(2026, 11, 14, 9).getTime();
 const viajeSem = (diasAtras: number, minSem: number): ViajeMedido => ({
@@ -233,6 +295,153 @@ revisar(
 );
 for (let i = 0; i < 12; i++) rec = conReciente(rec, lugarR(`L${i}`, 19.3 + i * 0.01));
 revisar('recientes: máximo 8', rec.length === 8, rec.length);
+
+// ---------- Tus lugares ----------
+const enMig = migrarFijos({ trabajo: lugarR('Reforma 222', 19.43), casa: { ...lugarR('Calle 5', 19.36), detalle: 'Agrícola' } });
+revisar(
+  'lugares: Casa y Trabajo de la versión anterior se conservan',
+  enMig.map((l) => l.id).join() === 'casa,trabajo' && enMig[0].nombre === 'Casa' && enMig[0].detalle === 'Calle 5, Agrícola' && enMig[0].latitude === 19.36,
+  enMig,
+);
+const gym = { ...lugarNuevo('l1', { latitude: 19.4, longitude: -99.1 }), nombre: 'Gimnasio' };
+let mios = conLugar(conLugar([], gym), lugarNuevo('casa', { latitude: 19.36, longitude: -99.1 }));
+revisar('lugares: Casa va primero', mios.map((l) => l.id).join() === 'casa,l1', mios);
+mios = conLugar(mios, { ...mios[0], latitude: 19.37 });
+revisar('lugares: mover Casa la reemplaza, no la duplica', mios.length === 2 && mios[0].latitude === 19.37, mios);
+revisar('lugares: reconoce el que está en ese punto', lugarEn(mios, { latitude: 19.3701, longitude: -99.1 })?.id === 'casa');
+revisar('lugares: lejos no hay ninguno', lugarEn(mios, { latitude: 19.38, longitude: -99.1 }) === null);
+revisar('lugares: eliminar', sinLugar(mios, 'casa').length === 1);
+
+// ---------- Llegar a tiempo ----------
+const trabajo9 = { min: 9 * 60, dias: [1, 2, 3, 4, 5], desde: null, margen: 10 };
+const mie = new Date(2026, 11, 9, 8, 0); // miércoles 8:00
+const px = proximas(trabajo9, () => 30 * 60, 600, mie, 7);
+revisar(
+  'llegar a tiempo: hoy cuenta lo de hoy (lluvia); mañana no',
+  px[0].salida.getHours() === 8 && px[0].salida.getMinutes() === 10 && px[1].salida.getMinutes() === 20,
+  px,
+);
+revisar('llegar a tiempo: no avisa sábado ni domingo', px.every((x) => ![0, 6].includes(x.llegada.getDay())) && px.length === 6, px.length);
+revisar('llegar a tiempo: si ya pasó la hora, sigue mañana', proximas(trabajo9, () => 60, 0, new Date(2026, 11, 9, 9, 30), 7)[0].llegada.getDate() === 10);
+revisar(
+  'llegar a tiempo: de madrugada, se sale la noche anterior',
+  proximas({ ...trabajo9, min: 20 }, () => 3600, 0, new Date(2026, 11, 8, 12, 0), 2)[0].salida.getDate() === 8,
+);
+revisar('llegar a tiempo: textos', textoDias([1, 2, 3, 4, 5]) === 'lun a vie' && textoDias([0, 3]) === 'mié, dom' && textoHora12(0) === '12:00 a.m.' && textoHora12(785) === '1:05 p.m.');
+
+// ---------- Tráfico de siempre ----------
+const miercoles = (h: number, m = 0) => new Date(2026, 11, 9, h, m);
+const dom = new Date(2026, 11, 13, 8, 0);
+for (let d = 6; d <= 13; d++)
+  for (let m = 0; m < 1440; m += 5) {
+    const f = factorHora(new Date(2026, 11, d, 0, m));
+    if (!(f >= 1 && f <= 2.1)) revisar('tráfico: factor razonable a toda hora', false, { d, m, f });
+  }
+revisar('tráfico: hora pico casi al doble, madrugada libre', factorHora(miercoles(18, 30)) === 2 && factorHora(miercoles(2)) === 1);
+revisar('tráfico: domingo en la mañana mucho menos que entre semana', factorHora(dom) < 1.2 && factorHora(miercoles(8)) > 1.8);
+const pico = conTrafico(1200, miercoles(18));
+revisar('tráfico: 20 min a las 6 pm son ~39', pico > 37 * 60 && pico < 41 * 60, pico / 60);
+const t9 = miercoles(9);
+const ida = paraLlegar(1800, t9);
+revisar(
+  'tráfico: salir con lo calculado sí llega a la hora',
+  Math.abs(conTrafico(1800, new Date(t9.getTime() - ida * 1000)) - ida) < 60,
+  [ida, conTrafico(1800, new Date(t9.getTime() - ida * 1000))],
+);
+revisar('tráfico: cruzar la medianoche', Number.isFinite(conTrafico(7200, miercoles(23, 30))) && Number.isFinite(paraLlegar(7200, miercoles(0, 20))));
+const conRitmo = (k: number, n: number): ViajeHecho[] =>
+  Array.from({ length: n }, (_, i) => {
+    const t = miercoles(8, i * 3);
+    return { ...casa, nombre: null, dia: 3, min: 480, t: t.getTime(), est: 1200, dur: k * conTrafico(1200, t) };
+  });
+revisar('ritmo: con 2 viajes no aprende', ritmoPropio(conRitmo(1.4, 2)) === 1);
+revisar('ritmo: aprende poco a poco', ritmoPropio(conRitmo(1.4, 4)) > 1.15 && ritmoPropio(conRitmo(1.4, 4)) < 1.25 && ritmoPropio(conRitmo(1.4, 20)) > 1.3);
+const t8 = miercoles(8).getTime();
+const aTiempo = loQueFalta(600, 600, t8, t8 + conTrafico(600, miercoles(8)) * 1000);
+const lento = loQueFalta(600, 600, t8, t8 + 2 * conTrafico(600, miercoles(8)) * 1000);
+revisar('en camino: vas como se esperaba', Math.abs(aTiempo - conTrafico(600, miercoles(8, 18))) < 30, aTiempo);
+revisar('en camino: vas lento, llegas más tarde', lento > aTiempo * 1.4, lento / aTiempo);
+
+// ---------- Tráfico propio ----------
+// Un coche hacia el norte a 10 m/s durante 3 km; a la mitad, un tramo lento a 2 m/s
+const manejar = (medidor: MedidorFlujo, desde: number, metros: number, vel: (m: number) => number) => {
+  const out: DatoFlujo[] = [];
+  let t = desde;
+  for (let m = 0; m < metros; ) {
+    const v = vel(m);
+    m += v;
+    t += 1000;
+    out.push(...medidor.procesar({ ...desplazar({ latitude: 19.4, longitude: -99.15 }, 0, m), t, velocidad: v, rumbo: 0 }));
+  }
+  return out;
+};
+const inicioFlujo = miercoles(8, 2).getTime();
+const datosFlujo = manejar(new MedidorFlujo(), inicioFlujo, 3000, (m) => (m > 1300 && m < 1700 ? 2 : 10));
+revisar('flujo: mide hacia el norte y redondea la hora a 5 min', datosFlujo.length >= 8 && datosFlujo.every((d) => d.dir === 0 && d.t % 300000 === 0), datosFlujo);
+revisar('flujo: nota el tramo lento', datosFlujo.some((d) => d.vel < 3) && datosFlujo.some((d) => d.vel > 9), datosFlujo.map((d) => d.vel));
+const cuadroA = (m: number) => Math.floor(desplazar({ latitude: 19.4, longitude: -99.15 }, 0, m).latitude / CUADRO);
+revisar(
+  'flujo: no cuenta los primeros ni los últimos 500 m',
+  Math.min(...datosFlujo.map((d) => d.i)) >= cuadroA(400) && Math.max(...datosFlujo.map((d) => d.i)) < cuadroA(2500),
+  datosFlujo.map((d) => d.i),
+);
+revisar('flujo: a pie no cuenta', manejar(new MedidorFlujo(), inicioFlujo, 2500, () => 1.4).length === 0);
+const lineaF = crearLinea(Array.from({ length: 31 }, (_, k) => desplazar({ latitude: 19.4, longitude: -99.15 }, 0, k * 100)));
+const rutaF = { linea: lineaF, duracion: 300, velocidades: [{ hasta: 3000, v: 10 }] };
+const sinDatos = estimarRuta(rutaF, 60, miercoles(8), 1, () => null);
+revisar('flujo: sin datos da lo mismo que el tráfico de siempre', Math.abs(sinDatos.total - conTrafico(360, miercoles(8))) < 10 && !sinDatos.lentos.length, sinDatos.total);
+const parada = estimarRuta(rutaF, 60, miercoles(8), 1, (i) => (i >= cuadroA(1300) && i <= cuadroA(1700) ? { v: 2, fuente: 'vivo' } : null));
+revisar('flujo: un tramo parado alarga el viaje y se pinta', parada.total > sinDatos.total + 100 && parada.lentos.length === 1 && parada.lentos[0].nivel === 'pesado' && parada.vivo > 0.1, parada);
+const rapida = estimarRuta(rutaF, 60, miercoles(8), 1, () => ({ v: 10, fuente: 'todos' }));
+revisar('flujo: si está libre, tarda menos que lo estimado', rapida.total < sinDatos.total * 0.6 && rapida.medido === 1 && rapida.vivo === 0, rapida);
+revisar('flujo: franjas', franja(miercoles(8)) === 'H8' && franja(dom) === 'D8' && franja(new Date(2026, 11, 12, 14)) === 'S14');
+
+// ---------- Mantenimiento ----------
+let mant: Mantenimiento = { ...MANTENIMIENTO_INICIAL, km: 300, servicios: { aceite: { cada: 10000, desde: 0 } } };
+revisar('mantenimiento: lo que falta', faltan(mant, 'aceite') === 9700 && faltan(mant, 'frenos') === null);
+mant = conTablero(mant, 45300);
+revisar('mantenimiento: poner el tablero no cambia lo que falta', faltan(mant, 'aceite') === 9700, mant);
+mant = conTablero(mant, 45500);
+revisar('mantenimiento: corregirlo después sí suma', faltan(mant, 'aceite') === 9500, mant);
+revisar('mantenimiento: avisa a 500 km y urge al pasarse', pendientesAuto({ ...mant, km: 54600 })[0]?.urgente === false && pendientesAuto({ ...mant, km: 55000 })[0]?.urgente === true && pendientesAuto(mant).length === 0);
+revisar('mantenimiento: fechas', leerFecha('15/3/2027') === '2027-03-15' && leerFecha('31/02/2027') === null && leerFecha('hola') === null);
+const conSeguro = { ...MANTENIMIENTO_INICIAL, seguro: '2026-12-11' };
+revisar('mantenimiento: seguro por vencer y vencido', pendientesAuto(conSeguro, mie)[0]?.texto === 'Tu seguro vence en 2 días' && pendientesAuto(conSeguro, new Date(2026, 11, 12))[0]?.texto.includes('venció') === true && pendientesAuto(conSeguro, new Date(2026, 10, 1)).length === 0, pendientesAuto(conSeguro, mie));
+
+// ---------- Edificio del destino ----------
+const cuadro = (lat: number, lon: number, lado: number) => [
+  [
+    [lon, lat],
+    [lon + lado, lat],
+    [lon + lado, lat + lado],
+    [lon, lat + lado],
+    [lon, lat],
+  ],
+];
+// Una colonia entera en una sola figura, como la mandan los mosaicos
+const colonia: GeoJSON.Feature = {
+  type: 'Feature',
+  properties: { render_height: 9 },
+  geometry: {
+    type: 'MultiPolygon',
+    coordinates: Array.from({ length: 50 }, (_, i) => cuadro(19.4 + i * 0.0003, -99.1, 0.0002)),
+  },
+};
+const suyo = edificioEn([colonia], { latitude: 19.4031, longitude: -99.0999 });
+const anillo = suyo?.geometry.type === 'Polygon' ? suyo.geometry.coordinates[0] : [];
+revisar(
+  'destino: de una colonia en una sola figura, solo su edificio',
+  anillo.length === 5 && anillo.every(([x, y]) => Math.abs(y - 19.4031) < 0.00012 && Math.abs(x + 99.0999) < 0.00012) && suyo?.properties?.render_height === 9,
+  suyo,
+);
+revisar('destino: en la calle no se pinta ninguno', edificioEn([colonia], { latitude: 19.40325, longitude: -99.0999 }) === null);
+revisar(
+  'destino: una manzana entera no se pinta',
+  edificioEn([{ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: cuadro(19.4, -99.1, 0.003) } }], {
+    latitude: 19.401,
+    longitude: -99.099,
+  }) === null,
+);
 
 // ---------- Gasolina en el camino ----------
 const conPrecio = GASOLINERAS.items.filter((g) => g.regular > 0);

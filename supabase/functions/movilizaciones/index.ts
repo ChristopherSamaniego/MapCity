@@ -53,6 +53,10 @@ async function sha256(x: Uint8Array | string): Promise<string> {
   return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+const reenviada = (req: Request) => (req.headers.get('x-forwarded-for') ?? '').split(',')[0].trim();
+/** IP de quien llama. La pone Cloudflare; x-forwarded-for solo de respaldo, porque se puede inventar. */
+const conexionDe = (req: Request) => req.headers.get('cf-connecting-ip')?.trim() || reenviada(req);
+
 interface Fila {
   fecha: string | null;
   crudos: EventoCrudo[] | null;
@@ -81,6 +85,9 @@ Deno.serve(async (req) => {
     return json({ fecha: f?.fecha ?? '', actualizado: f?.actualizado ?? '', eventos, faltan, pedirPdf: vieja });
   };
 
+  // Depuración: ¿la IP de Cloudflare es la misma que dice x-forwarded-for?
+  if (new URL(req.url).searchParams.has('conexion'))
+    return json({ cf: req.headers.has('cf-connecting-ip'), coincide: conexionDe(req) === reenviada(req) });
   if (req.method !== 'POST') return respuesta(fila);
   const tipo = req.headers.get('content-type') ?? '';
 
@@ -133,7 +140,7 @@ Deno.serve(async (req) => {
 
   // Si ya hay agenda publicada para esa fecha, un PDF distinto necesita llegar desde 2 conexiones
   if (fila?.fecha === fecha) {
-    const ip = await sha256((req.headers.get('x-forwarded-for') ?? '').split(',')[0].trim() + hash);
+    const ip = await sha256(conexionDe(req) + hash);
     const ips = fila.propuesto?.hash === hash ? [...new Set([...fila.propuesto.ips, ip])] : [ip];
     if (ips.length < 2) {
       await db.from('movilizaciones').update({ propuesto: { hash, ips } }).eq('id', 1);

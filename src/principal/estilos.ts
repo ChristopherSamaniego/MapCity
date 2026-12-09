@@ -137,6 +137,7 @@ export const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pinPunto: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#fff' },
+  pinNumero: { color: '#fff', fontFamily: 'Overpass_900Black', fontSize: 12 },
   pinPata: { width: 3, height: 12, borderRadius: 1.5, backgroundColor: '#fff', marginTop: -1 },
   tope: {
     width: 12,

@@ -27,6 +27,8 @@ export interface MapaRef {
     o?: { edgePadding?: { top: number; right: number; bottom: number; left: number }; animated?: boolean },
   ): void;
   getCamera(): Promise<Camara>;
+  /** El punto del mapa que queda justo al centro de la pantalla (donde va la mira o el pin). */
+  centroPantalla(): Promise<Coord>;
 }
 
 /** Dónde va una línea respecto a los edificios: debajo, la ruta (encima de ellos) o encima de todo. */

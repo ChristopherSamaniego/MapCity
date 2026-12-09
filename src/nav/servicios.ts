@@ -65,11 +65,13 @@ export interface Ruta {
   distancia: number; // m
   duracion: number; // s (sin contar semáforos)
   pasos: Paso[];
+  velocidades: { hasta: number; v: number }[]; // m/s sin tráfico, hasta cada distancia de la ruta
   cuota: boolean; // probablemente pasa por una autopista de cuota (por nombre/clave del tramo; OSRM no siempre marca "toll")
 }
 
 export interface PasoOsrm {
   distance: number;
+  duration?: number;
   name: string;
   ref?: string;
   intersections?: { classes?: string[]; lanes?: { valid: boolean; indications: string[] }[] }[];
@@ -99,14 +101,14 @@ export function calcularRutas(origen: Punto, destino: Punto, rumbo?: number | nu
   return pedirRutas([origen, destino], rumbo);
 }
 
-/** Una ruta pasando por una parada (p. ej. una gasolinera). OSRM no da alternativas con paradas. */
+/** Una ruta pasando por varias paradas, en ese orden. OSRM no da alternativas con paradas. */
 export async function calcularRutaPor(
   origen: Punto,
-  parada: Punto,
+  paradas: Punto[],
   destino: Punto,
   rumbo?: number | null,
 ): Promise<Ruta | null> {
-  const [r] = await pedirRutas([origen, parada, destino], rumbo);
+  const [r] = await pedirRutas([origen, ...paradas, destino], rumbo);
   return r ?? null;
 }
 
@@ -130,6 +132,7 @@ async function pedirRutas(puntos: Punto[], rumbo?: number | null): Promise<Ruta[
     const linea = crearLinea(ruta.geometry.coordinates.map(([lon, lat]) => ({ latitude: lat, longitude: lon })));
     let a = 0;
     const pasos: Paso[] = [];
+    const velocidades: Ruta['velocidades'] = [];
     // Con parada: se quita la llegada intermedia (mide 0 m) y la salida desde la parada se vuelve la
     // maniobra "parada" (conserva su distancia hasta la siguiente vuelta).
     const todos = ruta.legs.flatMap((l, i) =>
@@ -149,7 +152,8 @@ async function pedirRutas(puntos: Punto[], rumbo?: number | null): Promise<Ruta[
         carriles: carrilesDe(s),
       });
       a += s.distance;
+      if (s.distance > 0 && s.duration) velocidades.push({ hasta: a, v: s.distance / s.duration });
     }
-    return { linea, distancia: ruta.distance, duracion: ruta.duration, pasos, cuota };
+    return { linea, distancia: ruta.distance, duracion: ruta.duration, pasos, velocidades, cuota };
   });
 }

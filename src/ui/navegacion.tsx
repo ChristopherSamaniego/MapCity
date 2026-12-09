@@ -3,9 +3,12 @@
 // Todas siguen el tema (claro de día, oscuro de noche).
 
 import { type ComponentRef, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Keyboard, Pressable, Text, TextInput, View } from 'react-native';
-import { agregarReciente, cargarFijos, cargarRecientes, Fijo, Fijos, guardarFijo, NOMBRE_FIJO } from '../datos/lugaresGuardados';
+import { ActivityIndicator, Dimensions, Keyboard, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { agregarReciente, cargarRecientes, esFijo, type Fijo, type LugarGuardado, NOMBRE_FIJO } from '../datos/lugaresGuardados';
+import type { TramoLento } from '../motor/flujo';
+import { horaCorta } from '../motor/horarios';
 import { Estado, Fase, Plan, Punto } from '../motor/tipos';
+import { buscarDireccion } from '../nav/geocodificador';
 import { formatoDistancia, formatoDuracion } from '../nav/geometria';
 import { textoManiobra } from '../nav/instrucciones';
 import { Progreso } from '../nav/navegador';
@@ -35,24 +38,37 @@ const horaLlegada = (s: number) =>
 
 export function Buscador({
   cerca,
+  lugares,
+  modo = 'ir',
+  onAbierto,
+  onCerrar,
   onElegir,
   onAjustes,
+  onAgregarLugar,
+  onEditarLugar,
 }: {
   cerca: Punto | null;
+  lugares: LugarGuardado[];
+  /** ir: elegir un destino; ubicar: acomodar un pin (solo mueve el mapa); parada: agregar una parada. */
+  modo?: 'ir' | 'ubicar' | 'parada';
+  onCerrar?: () => void;
+  /** La lista está abierta (para quitar del mapa los botones que le quedarían encima). */
+  onAbierto?: (abierto: boolean) => void;
   onElegir: (l: Lugar) => void;
   onAjustes: () => void;
+  onAgregarLugar?: (id: Fijo | null) => void; // sin esto (manejando) no se agregan ni editan lugares
+  onEditarLugar?: (l: LugarGuardado) => void;
 }) {
   const t = useTema();
   const e = useEstilos(estilos);
+  const ubicando = modo === 'ubicar';
   const [texto, setTexto] = useState('');
   const [resultados, setResultados] = useState<Lugar[]>([]);
+  const [direccion, setDireccion] = useState<{ texto: string; lugar: Lugar } | null>(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState(false);
   const [enfocado, setEnfocado] = useState(false);
-  const [fijos, setFijos] = useState<Fijos>({});
   const [recientes, setRecientes] = useState<Lugar[]>([]);
-  // Si no es null, el próximo lugar que elijas se guarda como Casa o Trabajo (no se navega)
-  const [guardando, setGuardando] = useState<Fijo | null>(null);
   const entrada = useRef<ComponentRef<typeof TextInput>>(null);
   // La ubicación cambia cada segundo; se lee de un ref para no repetir la búsqueda por eso.
   const cercaRef = useRef(cerca);
@@ -60,7 +76,9 @@ export function Buscador({
     cercaRef.current = cerca;
   }, [cerca]);
   const corto = texto.trim().length < 3;
-  const visibles = corto ? [] : resultados;
+  // La dirección con número (del teléfono) va primero: es más precisa que la del buscador
+  const exacta = direccion && direccion.texto === texto ? direccion.lugar : null;
+  const visibles = corto ? [] : exacta ? [exacta, ...resultados] : resultados;
 
   useEffect(() => {
     if (corto) return;
@@ -72,65 +90,68 @@ export function Buscador({
         .catch(() => vigente && setError(true))
         .finally(() => vigente && setCargando(false));
     }, 400);
+    // Más espaciada: el teléfono limita cuántas direcciones se le piden
+    const id2 = setTimeout(() => {
+      buscarDireccion(texto)
+        .then((lugar) => vigente && lugar && setDireccion({ texto, lugar }))
+        .catch(() => undefined);
+    }, 1000);
     return () => {
       vigente = false;
       clearTimeout(id);
+      clearTimeout(id2);
     };
   }, [texto, corto]);
 
   const alEnfocar = () => {
     setEnfocado(true);
-    cargarFijos().then(setFijos);
-    cargarRecientes().then(setRecientes);
+    if (!ubicando) cargarRecientes().then(setRecientes);
   };
   const cerrar = () => {
     setTexto('');
     setResultados([]);
-    setGuardando(null);
+    setDireccion(null);
     entrada.current?.blur();
     Keyboard.dismiss();
+    onCerrar?.();
   };
   const elegir = (l: Lugar, reciente = true) => {
-    if (guardando) {
-      const tipo = guardando;
-      guardarFijo(tipo, l).then(setFijos);
-      setTexto('');
-      setResultados([]);
-      setGuardando(null);
-      return;
-    }
     cerrar();
-    if (reciente) agregarReciente(l).catch(() => undefined);
+    if (reciente && !ubicando) agregarReciente(l).catch(() => undefined);
     onElegir(l);
   };
-  const pedirFijo = (tipo: Fijo) => {
-    setGuardando(tipo);
-    entrada.current?.focus();
+  const irALugar = ({ latitude, longitude, nombre, detalle }: LugarGuardado) =>
+    elegir({ latitude, longitude, nombre, detalle }, false);
+  const agregar = (id: Fijo | null) => {
+    cerrar();
+    onAgregarLugar?.(id);
   };
-  const tocarFijo = (tipo: Fijo) => {
-    const l = fijos[tipo];
-    if (l) return elegir({ ...l, nombre: NOMBRE_FIJO[tipo], detalle: l.nombre }, false);
-    pedirFijo(tipo);
+  const editar = (l: LugarGuardado) => {
+    cerrar();
+    onEditarLugar?.(l);
   };
-  const cambiarFijo = (tipo: Fijo) => {
-    if (!fijos[tipo]) return tocarFijo(tipo);
-    Alert.alert(NOMBRE_FIJO[tipo], fijos[tipo]!.nombre, [
-      { text: 'Cambiar', onPress: () => pedirFijo(tipo) },
-      { text: 'Quitar', style: 'destructive', onPress: () => guardarFijo(tipo, null).then(setFijos) },
-      { text: 'Cancelar', style: 'cancel' },
-    ]);
-  };
-  const verAtajos = enfocado && !texto.trim();
-  const abierto = enfocado || !!texto || !!guardando;
+  const verAtajos = enfocado && !texto.trim() && !ubicando;
+  const abierto = enfocado || !!texto;
+  useEffect(() => {
+    if (!abierto || !onAbierto) return;
+    onAbierto(true);
+    return () => onAbierto(false);
+  }, [abierto, onAbierto]);
+  // Casa y Trabajo siempre primero y en ese orden, aunque falten; luego los demás
+  const filas: (LugarGuardado | Fijo)[] = [
+    ...(['casa', 'trabajo'] as const).flatMap((id) => lugares.find((l) => l.id === id) ?? (onAgregarLugar ? id : [])),
+    ...lugares.filter((l) => !esFijo(l.id)),
+  ];
 
   return (
     <View style={e.buscador}>
       <View style={e.cajaBusqueda}>
-        <Icono nombre={guardando ? NOMBRE_ICONO_FIJO[guardando] : 'buscar'} tam={20} color={guardando ? t.acento : t.textoTer} />
+        <Icono nombre={ubicando ? 'pin' : 'buscar'} tam={20} color={ubicando ? t.acento : t.textoTer} />
         <TextInput
           ref={entrada}
           style={e.entrada}
-          placeholder={guardando ? `Busca la dirección de tu ${guardando}` : '¿A dónde vas?'}
+          placeholder={ubicando ? 'Busca la calle y el número' : modo === 'parada' ? '¿Dónde quieres parar?' : '¿A dónde vas?'}
+          autoFocus={modo === 'parada'}
           placeholderTextColor={t.textoTer}
           value={texto}
           onChangeText={setTexto}
@@ -141,87 +162,97 @@ export function Buscador({
           keyboardAppearance={t.oscuro ? 'dark' : 'light'}
         />
         {cargando && <ActivityIndicator size="small" color={t.acento} />}
-        {abierto && !cargando && (
+        {(abierto || modo === 'parada') && !cargando && (
           <Pressable onPress={cerrar} hitSlop={10} accessibilityLabel="Cerrar la búsqueda">
             <Icono nombre="cerrar" tam={18} color={t.textoTer} style={{ marginHorizontal: 10 }} />
           </Pressable>
         )}
-        {!abierto && (
+        {!abierto && modo === 'ir' && (
           <Pressable onPress={onAjustes} hitSlop={10} style={e.botonAjustes} accessibilityLabel="Ajustes">
             <Icono nombre="ajustes" tam={20} color={t.textoSec} />
           </Pressable>
         )}
       </View>
-      {verAtajos && !guardando && (
+      {verAtajos && (
         <View style={e.resultados}>
-          {(['casa', 'trabajo'] as Fijo[]).map((tipo, i) => (
-            <FilaLugar
-              key={tipo}
-              icono={NOMBRE_ICONO_FIJO[tipo]}
-              nombre={NOMBRE_FIJO[tipo]}
-              detalle={fijos[tipo] ? fijos[tipo]!.nombre : 'Toca para guardarla'}
-              ultima={i === 1 && recientes.length === 0}
-              onPress={() => tocarFijo(tipo)}
-              onLongPress={() => cambiarFijo(tipo)}
-            />
-          ))}
-          {recientes.map((l, i) => (
-            <FilaLugar
-              key={`r${i}`}
-              icono="historial"
-              nombre={l.nombre}
-              detalle={l.detalle}
-              ultima={i === recientes.length - 1}
-              onPress={() => elegir(l)}
-            />
-          ))}
+          <ScrollView style={{ maxHeight: ALTO_LISTA }} keyboardShouldPersistTaps="handled">
+            {filas.map((x) =>
+              typeof x === 'string' ? (
+                <FilaLugar
+                  key={x}
+                  icono={x}
+                  nombre={NOMBRE_FIJO[x]}
+                  detalle="Toca para ponerlo en el mapa"
+                  onPress={() => agregar(x)}
+                />
+              ) : (
+                <FilaLugar
+                  key={x.id}
+                  icono={x.icono}
+                  color={x.color}
+                  nombre={x.nombre}
+                  detalle={x.detalle}
+                  onPress={() => irALugar(x)}
+                  onEditar={onEditarLugar && (() => editar(x))}
+                />
+              ),
+            )}
+            {onAgregarLugar && (
+              <FilaLugar icono="mas" nombre="Agregar un lugar" detalle="" onPress={() => agregar(null)} />
+            )}
+            {recientes.map((l, i) => (
+              <FilaLugar key={`r${i}`} icono="historial" nombre={l.nombre} detalle={l.detalle} onPress={() => elegir(l)} />
+            ))}
+          </ScrollView>
         </View>
       )}
       {(visibles.length > 0 || (error && !corto)) && (
         <View style={e.resultados}>
-          {error && <Text style={[e.nota, { padding: 12 }]}>No se pudo buscar. Revisa tu conexión.</Text>}
-          {visibles.map((l, i) => (
-            <FilaLugar
-              key={`${l.latitude},${l.longitude},${i}`}
-              icono="pin"
-              nombre={l.nombre}
-              detalle={l.detalle}
-              ultima={i === visibles.length - 1}
-              onPress={() => elegir(l)}
-            />
-          ))}
+          <ScrollView style={{ maxHeight: ALTO_LISTA }} keyboardShouldPersistTaps="handled">
+            {error && <Text style={[e.nota, { padding: 12 }]}>No se pudo buscar. Revisa tu conexión.</Text>}
+            {visibles.map((l, i) => (
+              <FilaLugar
+                key={`${l.latitude},${l.longitude},${i}`}
+                icono="pin"
+                nombre={l.nombre}
+                detalle={l.detalle}
+                onPress={() => elegir(l)}
+              />
+            ))}
+          </ScrollView>
         </View>
       )}
     </View>
   );
 }
 
-const NOMBRE_ICONO_FIJO: Record<Fijo, NombreIcono> = { casa: 'casa', trabajo: 'trabajo' };
+/** La lista de resultados no pasa de aquí, para que el teclado no la tape. */
+const ALTO_LISTA = Math.round(Dimensions.get('window').height * 0.4);
 
 function FilaLugar({
   icono,
+  color,
   nombre,
   detalle,
-  ultima,
   onPress,
-  onLongPress,
+  onEditar,
 }: {
   icono: NombreIcono;
+  color?: string;
   nombre: string;
   detalle: string;
-  ultima: boolean;
   onPress: () => void;
-  onLongPress?: () => void;
+  onEditar?: () => void;
 }) {
   const t = useTema();
   const e = useEstilos(estilos);
   return (
     <Pressable
-      style={({ pressed }) => [e.resultado, ultima && { borderBottomWidth: 0 }, pressed && e.presionado]}
+      style={({ pressed }) => [e.resultado, pressed && e.presionado]}
       onPress={onPress}
-      onLongPress={onLongPress}
+      onLongPress={onEditar}
     >
-      <Icono nombre={icono} tam={18} color={t.acento} />
+      <Icono nombre={icono} tam={18} color={color ?? t.acento} />
       <View style={{ flex: 1 }}>
         <Text style={e.resultadoNombre} numberOfLines={1}>
           {nombre}
@@ -232,6 +263,11 @@ function FilaLugar({
           </Text>
         )}
       </View>
+      {onEditar && (
+        <Pressable onPress={onEditar} hitSlop={12} style={e.editar} accessibilityLabel={`Editar ${nombre}`}>
+          <Icono nombre="lapiz" tam={16} color={t.textoSec} />
+        </Pressable>
+      )}
     </Pressable>
   );
 }
@@ -242,6 +278,10 @@ export interface InfoRuta {
   ruta: Ruta;
   semaforos: number;
   espera: number; // s estimados en semáforos
+  total: number; // s de todo el viaje, con semáforos y el tráfico de siempre
+  trafico: string; // de dónde sale ese total ("Estimado en hora pico")
+  lentos: TramoLento[]; // donde se midió tráfico
+  pronostico: { salida: number; total: number }[]; // cuánto tardarías saliendo a esa hora (ms); la primera es ahora
   peligrosos: number; // cruces con muchos accidentes sobre la ruta
   tianguis: number; // tianguis puestos hoy sobre la ruta
   encharcamientos: number | null; // sitios de encharcamiento sobre la ruta (si llueve o es probable que llueva)
@@ -280,7 +320,7 @@ export function porQue(o: InfoRuta, rapida: InfoRuta): string | null {
   else if (rapida.costo != null && o.costo != null && rapida.costo - o.costo >= 10)
     ventajas.push(`$${Math.round(rapida.costo - o.costo)} menos de gasolina`);
 
-  const dt = o.ruta.duracion + o.espera - (rapida.ruta.duracion + rapida.espera);
+  const dt = o.total - rapida.total;
   const tiempo = dt < 60 ? 'Casi igual de rápida' : `+${Math.round(dt / 60)} min`;
   if (!ventajas.length) return dt < 60 ? tiempo : `${tiempo}, sin ventaja clara`;
   return `${tiempo}, pero ${enLista(ventajas.slice(0, 3))}`;
@@ -296,14 +336,24 @@ export function OpcionesRuta({
   onIniciar,
   onCancelar,
   llegada,
-  parada,
+  paradas,
+  eligiendoParada,
   onParada,
+  onGasolina,
+  onSubirParada,
   onQuitarParada,
+  onGuardarLugar,
+  onTrafico,
 }: {
+  onTrafico?: () => void; // ver el tráfico de este momento
+  onGuardarLugar?: () => void; // guardar el destino en tus lugares (si no está ya)
   llegada?: string | null;
-  parada?: string | null; // "Parada: Pemex · $23.10 · +3 min"
-  onParada?: () => void;
-  onQuitarParada?: () => void;
+  paradas: Lugar[]; // en el orden en que se pasa por ellas
+  eligiendoParada: boolean; // el buscador está abierto para elegir una
+  onParada?: () => void; // abrir o cerrar ese buscador (sin esto, ya no caben más)
+  onGasolina?: () => void;
+  onSubirParada: (i: number) => void;
+  onQuitarParada: (i: number) => void;
   destino: Lugar;
   opciones: InfoRuta[];
   elegida: number;
@@ -316,13 +366,14 @@ export function OpcionesRuta({
   const t = useTema();
   const e = useEstilos(estilos);
   const masRapida = opciones.reduce(
-    (m, o, i) => (o.ruta.duracion + o.espera < opciones[m].ruta.duracion + opciones[m].espera ? i : m),
+    (m, o, i) => (o.total < opciones[m].total ? i : m),
     0,
   );
   const menosSemaforos = opciones.reduce((m, o, i) => (o.semaforos < opciones[m].semaforos ? i : m), 0);
   const masSegura = opciones.reduce((m, o, i) => (o.peligrosos < opciones[m].peligrosos ? i : m), 0);
   const hayDiferencia = opciones.some((o) => o.peligrosos !== opciones[masSegura].peligrosos);
   const varias = opciones.length > 1;
+  const [verPronostico, setVerPronostico] = useState(false);
   return (
     <View style={e.panel}>
       <View style={e.agarradera} />
@@ -344,7 +395,6 @@ export function OpcionesRuta({
       {cargando && <ActivityIndicator color={t.acento} style={{ marginVertical: 16 }} />}
       {error && <Text style={e.detalle}>No se encontró ruta. Revisa tu conexión o elige otro punto.</Text>}
       {opciones.map((o, i) => {
-        const total = o.ruta.duracion + o.espera;
         const etiquetas = [
           varias && i === masRapida && 'Más rápida',
           varias && i === menosSemaforos && 'Menos semáforos',
@@ -353,7 +403,7 @@ export function OpcionesRuta({
         return (
           <Pressable key={i} style={[e.opcion, i === elegida && e.opcionElegida]} onPress={() => onElegir(i)}>
             <View style={e.fila}>
-              <Text style={e.opcionTiempo}>{formatoDuracion(total)}</Text>
+              <Text style={e.opcionTiempo}>{formatoDuracion(o.total)}</Text>
               <Text style={e.detalle}>{formatoDistancia(o.ruta.distancia)}</Text>
               <View style={{ flex: 1 }} />
               {etiquetas.map((x) => (
@@ -368,6 +418,7 @@ export function OpcionesRuta({
               </Text>
             )}
             <View style={e.datosRuta}>
+              <Dato icono="reloj" texto={o.trafico} />
               <Dato icono="semaforo" texto={`${o.semaforos} · ~${formatoDuracion(o.espera)} esperando`} />
               {o.peligrosos > 0 && <Dato icono="alerta" color={t.rojo} texto={`${o.peligrosos} cruces peligrosos`} />}
               {o.tianguis > 0 && <Dato icono="tianguis" texto={`${o.tianguis} tianguis hoy`} />}
@@ -396,34 +447,47 @@ export function OpcionesRuta({
                 <Text style={e.hncTexto}>{o.hnc}</Text>
               </View>
             )}
-            {i === elegida && o.salida && (
+            {i === elegida && o.salida && o.salida.minutos > 0 && (
               <TextoIcono
                 icono="reloj"
                 color={t.textoAcento}
                 tam={14}
                 style={e.salida}
-                texto={
-                  o.salida.minutos === 0
-                    ? 'Ahora es buen momento para salir'
-                    : `Si sales en ${o.salida.minutos} min esperarás ~${formatoDuracion(o.salida.ahorro)} menos en semáforos`
-                }
+                texto={`Si sales en ${o.salida.minutos} min esperarás ~${formatoDuracion(o.salida.ahorro)} menos en semáforos`}
               />
             )}
           </Pressable>
         );
       })}
-      {!cargando && opciones.length > 0 && (parada || onParada) && (
-        <Pressable
-          style={({ pressed }) => [e.fila, { paddingVertical: 6 }, pressed && { opacity: 0.6 }]}
-          onPress={parada ? onQuitarParada : onParada}
-          accessibilityLabel={parada ? 'Quitar la parada' : 'Cargar gasolina en el camino'}
-        >
-          <Icono nombre="gasolina" tam={16} color={t.acento} />
-          <Text style={[e.detalle, { flex: 1, color: parada ? t.texto : t.textoAcento }]} numberOfLines={1}>
-            {parada ?? 'Cargar gasolina en el camino'}
+      {verPronostico && !cargando && opciones[elegida] && <Pronostico horas={opciones[elegida].pronostico} />}
+      {paradas.map((p, i) => (
+        <View key={`${p.latitude},${p.longitude}`} style={e.fila}>
+          <View style={e.numeroParada}>
+            <Text style={e.numeroParadaTexto}>{i + 1}</Text>
+          </View>
+          <Text style={[e.detalle, { flex: 1, color: t.texto }]} numberOfLines={1}>
+            {p.nombre}
           </Text>
-          {!!parada && <Icono nombre="cerrar" tam={14} color={t.textoTer} />}
-        </Pressable>
+          {i > 0 && (
+            <Pressable onPress={() => onSubirParada(i)} disabled={cargando} hitSlop={10} accessibilityLabel={`Pasar antes por ${p.nombre}`}>
+              <Icono nombre="recto" tam={16} color={t.textoSec} />
+            </Pressable>
+          )}
+          <Pressable onPress={() => onQuitarParada(i)} disabled={cargando} hitSlop={10} accessibilityLabel={`Quitar ${p.nombre}`}>
+            <Icono nombre="cerrar" tam={15} color={t.textoTer} style={{ marginLeft: 6 }} />
+          </Pressable>
+        </View>
+      ))}
+      {!cargando && opciones.length > 0 && (
+        <View style={e.acciones}>
+          <Accion icono="reloj" texto="¿Cuándo salir?" onPress={() => setVerPronostico((x) => !x)} />
+          {onTrafico && <Accion icono="coche" texto="Ver tráfico en vivo" onPress={onTrafico} />}
+          {onParada && (
+            <Accion icono={eligiendoParada ? 'cerrar' : 'mas'} texto={eligiendoParada ? 'Cancelar parada' : 'Parada'} onPress={onParada} />
+          )}
+          {onGasolina && <Accion icono="gasolina" texto="Gasolina" onPress={onGasolina} />}
+          {onGuardarLugar && <Accion icono="estrella" texto="Guardar lugar" onPress={onGuardarLugar} />}
+        </View>
       )}
       <View style={[e.fila, { marginTop: 4 }]}>
         <Pressable style={[e.boton, e.botonSecundario, { flex: 1 }]} onPress={onCancelar}>
@@ -438,6 +502,58 @@ export function OpcionesRuta({
         </Pressable>
       </View>
     </View>
+  );
+}
+
+const ALTO_BARRA = 46;
+/** Cuánto tardarías saliendo más tarde: una barra por hora de salida, con la mejor resaltada. */
+function Pronostico({ horas }: { horas: InfoRuta['pronostico'] }) {
+  const t = useTema();
+  const e = useEstilos(estilos);
+  if (!horas.length) return null;
+  const hora = (ms: number) => horaCorta(new Date(ms));
+  const menor = Math.min(...horas.map((h) => h.total));
+  const mayor = Math.max(...horas.map((h) => h.total));
+  const mejor = horas.find((h) => h.total === menor)!;
+  const ahorro = horas[0].total - menor;
+  const vale = ahorro >= 300 && ahorro >= horas[0].total * 0.1;
+  return (
+    <View style={e.pronostico}>
+      <Text style={[e.detalle, { color: t.texto }]}>
+        {vale
+          ? `Si sales a las ${hora(mejor.salida)} tardas ${formatoDuracion(ahorro)} menos`
+          : ahorro < 120 && mayor - horas[0].total >= 300
+            ? 'Mejor sal ahora: al rato tardas más'
+            : 'Esperar casi no cambia lo que tardas'}
+      </Text>
+      <View style={e.barras}>
+        {horas.map((h, i) => {
+          const veces = h.total / menor;
+          const color = veces <= 1.1 ? t.verde : veces <= 1.35 ? t.ambar : t.rojo;
+          // De la mitad a todo lo alto: si casi no cambia, las barras se ven casi iguales
+          const alto = ALTO_BARRA * Math.max(0.2, 1 - ((mayor - h.total) / mayor) * 1.6);
+          return (
+            <View key={h.salida} style={e.barraCaja} accessible accessibilityLabel={`Saliendo a las ${hora(h.salida)}, ${formatoDuracion(h.total)}`}>
+              <Text style={e.barraMin}>{Math.round(h.total / 60)}</Text>
+              <View style={[e.barra, { height: alto, backgroundColor: color }]} />
+              <Text style={e.barraHora}>{i ? hora(h.salida).replace(/ .*/, '') : 'Ahora'}</Text>
+            </View>
+          );
+        })}
+      </View>
+      <Text style={e.nota}>Minutos de viaje según a qué hora salgas</Text>
+    </View>
+  );
+}
+
+function Accion({ icono, texto, onPress }: { icono: NombreIcono; texto: string; onPress: () => void }) {
+  const t = useTema();
+  const e = useEstilos(estilos);
+  return (
+    <Pressable style={({ pressed }) => [e.accion, pressed && { opacity: 0.6 }]} onPress={onPress}>
+      <Icono nombre={icono} tam={15} color={t.acento} />
+      <Text style={e.accionTexto}>{texto}</Text>
+    </Pressable>
   );
 }
 
@@ -719,6 +835,7 @@ export function TarjetaSemaforo({
 export function PanelNavegacion({
   progreso,
   semaforos,
+  tiempo,
   esperaRestante,
   bloqueado,
   consejo,
@@ -734,6 +851,7 @@ export function PanelNavegacion({
   velocidad?: number;
   progreso: Progreso;
   semaforos: SemaforoProximo[];
+  tiempo: number; // s que faltan (con semáforos y tráfico)
   esperaRestante: number;
   bloqueado: boolean;
   consejo?: string | null;
@@ -744,7 +862,6 @@ export function PanelNavegacion({
   const t = useTema();
   const e = useEstilos(estilos);
   const [primero, ...resto] = semaforos;
-  const tiempo = progreso.tiempoRestante + esperaRestante;
   // Un aviso a la vez (el más grave). Cerca de una vuelta (< 150 m) solo los de peligro, para no distraer.
   const vuelta = progreso.distanciaPaso < 150 && progreso.paso.tipo !== 'arrive';
   const visibles = vuelta ? alertas.filter((a) => nivelAviso(a) === 'peligro') : alertas;
@@ -764,10 +881,13 @@ export function PanelNavegacion({
       <View style={e.separador} />
       <View style={e.fila}>
         <View style={{ flex: 1 }}>
-          <Text style={e.eta}>
-            {formatoDuracion(tiempo)} <Text style={e.etaHora}>· llega {horaLlegada(tiempo)}</Text>
+          <Text style={e.eta} numberOfLines={1} adjustsFontSizeToFit>
+            {formatoDuracion(tiempo)}
           </Text>
-          <Text style={e.nota}>
+          <Text style={e.etaHora} numberOfLines={1}>
+            Llegas {horaLlegada(tiempo)}
+          </Text>
+          <Text style={e.nota} numberOfLines={2}>
             {formatoDistancia(progreso.restante)}
             {esperaRestante >= 60 ? ` · incluye ~${formatoDuracion(esperaRestante)} en semáforos` : ''}
           </Text>
@@ -897,6 +1017,40 @@ const estilos = (t: Tema) => ({
     borderColor: t.borde,
   },
   presionado: { backgroundColor: t.fondoSuave },
+  pronostico: { backgroundColor: t.fondoSuave, borderRadius: 12, padding: 12, gap: 6 },
+  barras: { flexDirection: 'row' as const, alignItems: 'flex-end' as const, gap: 6 },
+  barraCaja: { flex: 1, alignItems: 'center' as const, gap: 2 },
+  barra: { width: '70%' as const, borderRadius: 5 },
+  barraMin: { fontFamily: LETRA.media, fontSize: 13, color: t.texto },
+  barraHora: { fontSize: 11, color: t.textoSec },
+  acciones: { flexDirection: 'row' as const, flexWrap: 'wrap' as const, gap: 6 },
+  accion: {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 6,
+    backgroundColor: t.fondoSuave,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  accionTexto: { color: t.textoAcento, fontSize: 14, fontWeight: '600' as const },
+  numeroParada: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: t.acento,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
+  numeroParadaTexto: { color: '#fff', fontSize: 12, fontFamily: LETRA.negra },
+  editar: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: t.fondoSuave,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  },
   resultadoNombre: { fontSize: 15, fontWeight: '600' as const, color: t.texto },
   panel: estilosPanel(t),
   agarradera: {

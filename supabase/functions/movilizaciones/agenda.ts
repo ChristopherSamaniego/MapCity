@@ -17,7 +17,7 @@ export const limpio = (s: string) => s.replace(/\s+/g, ' ').trim();
 export const sinAcentos = (s: string) =>
   s
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
 
 // Etiquetas que cierran un campo

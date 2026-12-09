@@ -21,7 +21,7 @@ export interface Bache extends Punto {
   dias: number;
 }
 
-async function rpc<T>(nombre: string, cuerpo: unknown): Promise<T> {
+export async function rpc<T>(nombre: string, cuerpo: unknown): Promise<T> {
   const h: Record<string, string> = { apikey: LLAVE!, 'Content-Type': 'application/json' };
   if (LLAVE!.startsWith('eyJ')) h.Authorization = `Bearer ${LLAVE}`;
   const r = await fetch(`${URL_BASE}/rest/v1/rpc/${nombre}`, { method: 'POST', headers: h, body: JSON.stringify(cuerpo) });

@@ -6,10 +6,12 @@ import { Modal, Pressable, ScrollView, Switch, Text, TextInput, View } from 'rea
 import { Ajustes, ModoVoz } from '../datos/almacen';
 import { NOMBRE_COMBUSTIBLE } from '../datos/servicios';
 import { Holograma } from '../motor/hoyNoCircula';
+import type { Mantenimiento } from '../motor/mantenimiento';
 import { ENGOMADO, textoPeriodos } from '../motor/tramites';
 import { PERIODO_ROBOS } from '../datos/robos';
 import { abrir, LIGAS, verificentrosCerca } from '../datos/ligas';
 import type { Punto } from '../motor/tipos';
+import { SeccionMantenimiento } from './mantenimiento';
 import { Semaforito } from './navegacion';
 import { MAPA_PROPIO } from '../mapa';
 import { COLORES_COCHE, CocheVista, DISENOS, disenoConColor } from '../mapa/disenos';
@@ -29,6 +31,8 @@ export function PantallaAjustes({
   ajustes,
   info,
   semana,
+  mantenimiento,
+  onMantenimiento,
   cerca,
   onBorrarRecientes,
   onCambiar,
@@ -38,6 +42,8 @@ export function PantallaAjustes({
   ajustes: Ajustes;
   info: InfoDatos;
   semana: string | null; // resumen de los últimos 7 días
+  mantenimiento: Mantenimiento;
+  onMantenimiento: (cambio: (m: Mantenimiento) => Mantenimiento) => void;
   cerca: Punto | null;
   onBorrarRecientes: () => void;
   onCambiar: (c: Partial<Ajustes>) => void;
@@ -67,7 +73,7 @@ export function PantallaAjustes({
             <Text style={e.listoTexto}>Listo</Text>
           </Pressable>
         </View>
-        <ScrollView contentContainerStyle={e.contenido}>
+        <ScrollView contentContainerStyle={e.contenido} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
           <Seccion titulo="Mi auto · Hoy No Circula">
             <Text style={e.nota}>Manejas</Text>
             <View style={e.chips}>
@@ -107,7 +113,7 @@ export function PantallaAjustes({
                 />
               ))}
             </View>
-            <Text style={e.nota}>Reglas de días normales. En contingencia ambiental cambian: consulta a la CAMe.</Text>
+            <Text style={e.nota}>La contingencia ambiental se revisa sola en los boletines de la CAMe.</Text>
             {ajustes.placa != null && ajustes.holograma !== 'exento' && (
               <Text style={e.detalle}>
                 Verificas en {textoPeriodos(ajustes.placa)} (engomado {ENGOMADO[ajustes.placa]}). Te recordamos en el
@@ -117,8 +123,8 @@ export function PantallaAjustes({
             {ajustes.placa != null &&
               interruptor(
                 'avisoNoche',
-                'Avisarme la noche anterior',
-                'Notificación a las 20:30 si mañana no circulas (también por contingencia) y al empezar tu periodo de verificación',
+                'Avisarme si no circulo',
+                'Notificación la noche anterior (20:30), esa mañana (6:30) y cuando la app vea que cambió la contingencia; también al empezar tu periodo de verificación',
               )}
             <Text style={[e.nota, { marginTop: 6 }]}>Combustible que cargas</Text>
             <View style={e.chips}>
@@ -137,6 +143,10 @@ export function PantallaAjustes({
                 <Chip key={k} texto={String(k)} activo={ajustes.rendimiento === k} onPress={() => onCambiar({ rendimiento: k })} />
               ))}
             </View>
+          </Seccion>
+
+          <Seccion titulo="Mantenimiento">
+            <SeccionMantenimiento m={mantenimiento} vehiculo={ajustes.vehiculo} onCambiar={onMantenimiento} />
           </Seccion>
 
           <Seccion titulo="Trámites">
@@ -228,6 +238,11 @@ export function PantallaAjustes({
               'Detecta golpes con el sensor de movimiento y avisa de los que varios conductores ya confirmaron. Anónimo',
             )}
             {interruptor(
+              'flujo',
+              'Ayudar a medir el tráfico',
+              'Comparte qué tan rápido avanza cada calle. Anónimo: sin tus recorridos, ni de dónde sales o a dónde llegas',
+            )}
+            {interruptor(
               'robos',
               'Zonas con robos a automovilistas',
               `Avisa de noche para subir ventanas. Carpetas de la FGJ CDMX ${PERIODO_ROBOS}`,
@@ -300,7 +315,9 @@ export function PantallaAjustes({
             <Text style={e.nota}>
               MapCity mide de forma pasiva con el GPS cuándo te detienes y arrancas frente a un semáforo. No guarda tus
               recorridos: solo el semáforo, el sentido, la hora y la espera. Los baches se suben como puntos sueltos, sin
-              ruta; tus viajes de siempre (destino y hora) y dónde dejaste tu auto se quedan solo en tu teléfono.
+              ruta; tus lugares, tus viajes de siempre (destino y hora) y dónde dejaste tu auto se quedan solo en tu
+              teléfono. Para saber la dirección de un pin o de una calle con número se usa el servicio de mapas del
+              teléfono (Apple o Google).
             </Text>
             <Pressable onPress={onBorrarRecientes} hitSlop={8}>
               <Text style={[e.nota, { color: t.textoAcento, paddingVertical: 4 }]}>Borrar búsquedas recientes</Text>

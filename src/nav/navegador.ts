@@ -15,7 +15,9 @@ export interface Progreso {
   indicePaso: number;
   distanciaPaso: number; // m hasta la siguiente maniobra
   restante: number; // m hasta el destino
-  tiempoRestante: number; // s (sin semáforos)
+  tiempoRestante: number; // s (sin semáforos ni tráfico)
+  hecho: number; // s de lo ya recorrido (sin semáforos ni tráfico)
+  desde: number; // ms: cuándo empezó esta ruta
   llego: boolean;
 }
 
@@ -23,7 +25,10 @@ export class Navegador {
   private segmento = 0;
   private fuera = 0;
 
-  constructor(readonly ruta: Ruta) {}
+  constructor(
+    readonly ruta: Ruta,
+    private desde = Date.now(),
+  ) {}
 
   actualizar(p: Punto): Progreso {
     const { linea, pasos } = this.ruta;
@@ -40,6 +45,7 @@ export class Navegador {
     if (indicePaso < 0) indicePaso = pasos.length - 1;
     const paso = pasos[indicePaso];
     const restante = Math.max(0, linea.total - pr.a);
+    const tiempoRestante = this.ruta.duracion * (restante / Math.max(1, this.ruta.distancia));
     return {
       a: pr.a,
       fueraDeRuta: this.fuera >= MUESTRAS_FUERA,
@@ -47,7 +53,9 @@ export class Navegador {
       indicePaso,
       distanciaPaso: Math.max(0, paso.a - pr.a),
       restante,
-      tiempoRestante: this.ruta.duracion * (restante / Math.max(1, this.ruta.distancia)),
+      tiempoRestante,
+      hecho: Math.max(0, this.ruta.duracion - tiempoRestante),
+      desde: this.desde,
       llego: restante < LLEGADA,
     };
   }

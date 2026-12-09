@@ -32,6 +32,7 @@ export interface Ajustes {
   combustible: 'regular' | 'premium' | 'diesel'; // el que carga: precios y "más barata cerca"
   rendimiento: number; // km por litro de tu auto (costo estimado del viaje)
   baches: boolean; // detectar baches con el acelerómetro al manejar (anónimo) y avisar de los confirmados
+  flujo: boolean; // compartir (anónimo) qué tan rápido avanza cada calle, para el tráfico de todos
   robos: boolean; // zonas con robos a automovilistas (datos FGJ); apagado por defecto
   arranque: boolean; // decir "ya está en verde" si sigues detenido (opcional, como la voz de semáforos)
   vehiculo: 'auto' | 'moto';
@@ -58,6 +59,7 @@ export const AJUSTES_INICIALES: Ajustes = {
   combustible: 'regular',
   rendimiento: 12,
   baches: true,
+  flujo: true,
   robos: false,
   arranque: false,
   vehiculo: 'auto',

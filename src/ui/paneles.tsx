@@ -1,9 +1,8 @@
 // Paneles inferiores fuera de la navegación con ruta: inicio, manejo sin destino, resumen del
 // viaje y detalle de un semáforo.
 
-import { Linking, Pressable, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { Clima, iconoClima } from '../datos/clima';
-import { Contingencia } from '../datos/contingencia';
 import { peligroCerca, textoPeligro } from '../datos/peligro';
 import {
   COLOR_MARCA,
@@ -19,6 +18,7 @@ import {
   PRECIO_REGULAR,
 } from '../datos/servicios';
 import { claveSentido, estadoActual } from '../motor/estimador';
+import type { TarjetaCircula } from '../motor/hoyNoCircula';
 import { PosibleFalla } from '../motor/fallas';
 import { Estado, Plan, Sector, Semaforo } from '../motor/tipos';
 import { esperaPromedio } from '../nav/semaforosEnRuta';
@@ -60,27 +60,34 @@ export interface Nota {
   onPress?: () => void;
 }
 
+/** Botón de un lugar tuyo en el inicio: "Casa · 18 min". */
+export interface Acceso {
+  id: string;
+  nombre: string;
+  icono: NombreIcono;
+  color: string;
+  texto: string; // "~18 min", "Estás aquí" o "Agregar"
+  onPress?: () => void;
+}
+
 export function PanelInicio({
-  hnc,
+  accesos,
+  circula,
   clima,
   gas,
   permiso,
   combustible,
-  contingencia,
+  onCircula,
   notas,
   onManejar,
   onAjustes,
   onIrGas,
 }: {
+  accesos: Acceso[];
   notas: Nota[]; // recordatorios del auto, marchas de hoy...
-  hnc: {
-    configurado: boolean;
-    restringidoAhora: boolean;
-    texto: string;
-    porContingencia: boolean;
-  };
+  circula: TarjetaCircula; // "¿circulo hoy?": Hoy No Circula y contingencia
   clima: Clima | null;
-  contingencia: Contingencia | null;
+  onCircula: () => void;
   gas: { estacion: Gasolinera; distancia: number } | null;
   combustible: Combustible;
   permiso: boolean;
@@ -97,28 +104,15 @@ export function PanelInicio({
         : `Lluvia ${clima.probabilidadProxima}%`
       : null;
   const hoy = new Date();
-  const conting = contingencia?.activa ? contingencia : null;
 
-  // Una sola tarjeta para "¿circulo hoy?": junta Hoy No Circula y la contingencia
-  const tono = !hnc.configurado
-    ? { fondo: t.acentoSuave, color: t.textoAcento, signo: '?' }
-    : hnc.restringidoAhora
-      ? { fondo: t.rojoSuave, color: t.rojo, signo: '' }
-      : conting
-        ? { fondo: t.ambarSuave, color: t.ambar, signo: '!' }
-        : { fondo: t.verdeSuave, color: t.verde, signo: '✓' };
-  const titulo = !hnc.configurado ? 'Configura tu placa' : mayuscula(hnc.texto.replace(/^Contingencia:\s*/, ''));
-  const detalle = !hnc.configurado
-    ? 'Para saber si hoy circulas'
-    : conting
-      ? [
-          `Contingencia${conting.fase ? ` Fase ${conting.fase}` : ''}${conting.contaminante ? ` por ${conting.contaminante}` : ''}`,
-          conting.boletin ? `boletín ${conting.boletin.numero}` : '',
-        ]
-          .filter(Boolean)
-          .join(' · ')
-      : null;
-  const abrirBoletin = conting?.boletin ? () => Linking.openURL(conting.boletin!.url) : null;
+  const tono = {
+    acento: { fondo: t.acentoSuave, color: t.textoAcento },
+    neutro: { fondo: t.fondoSuave, color: t.textoSec },
+    rojo: { fondo: t.rojoSuave, color: t.rojo },
+    ambar: { fondo: t.ambarSuave, color: t.ambar },
+    verde: { fondo: t.verdeSuave, color: t.verde },
+  }[circula.tono];
+  const { titulo, detalle, signo } = circula;
 
   return (
     <View style={e.panel}>
@@ -140,12 +134,40 @@ export function PanelInicio({
         )}
       </View>
 
+      {accesos.length > 0 && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={e.accesos}>
+          {accesos.map((a) => (
+            <Pressable
+              key={a.id}
+              disabled={!a.onPress}
+              onPress={a.onPress}
+              style={({ pressed }) => [e.acceso, pressed && { opacity: 0.7 }]}
+              accessibilityLabel={`${a.nombre}, ${a.texto}`}
+            >
+              <View style={[e.accesoIcono, { backgroundColor: a.color }]}>
+                <Icono nombre={a.icono} tam={17} color="#fff" grosor={2.2} />
+              </View>
+              <View style={{ flexShrink: 1 }}>
+                <Text style={e.gasNombre} numberOfLines={1}>
+                  {a.nombre}
+                </Text>
+                {!!a.texto && (
+                  <Text style={e.nota} numberOfLines={1}>
+                    {a.texto}
+                  </Text>
+                )}
+              </View>
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
+
       <Pressable
         style={({ pressed }) => [e.estado, { backgroundColor: tono.fondo }, pressed && { opacity: 0.75 }]}
-        onPress={abrirBoletin ?? onAjustes}
+        onPress={onCircula}
       >
         <View style={[e.signo, { backgroundColor: tono.color }]}>
-          {tono.signo ? <Text style={e.signoTexto}>{tono.signo}</Text> : <View style={e.signoBarra} />}
+          {signo ? <Text style={e.signoTexto}>{signo}</Text> : <View style={e.signoBarra} />}
         </View>
         <View style={{ flex: 1 }}>
           <Text style={[e.estadoTitulo, { color: tono.color }]} numberOfLines={2}>
@@ -198,7 +220,6 @@ export function PanelInicio({
   );
 }
 
-const mayuscula = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** "SERVICIO SEVILLA S DE RL DE CV" → "Servicio Sevilla" */
 export const nombreGasolinera = (n: string) =>
   n
@@ -665,6 +686,27 @@ const estilos = (t: Tema) => ({
     alignItems: 'center' as const,
     gap: 8,
     paddingHorizontal: 4,
+  },
+  accesos: { flexGrow: 1, gap: 8 },
+  acceso: {
+    flexGrow: 1,
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 8,
+    minWidth: 118,
+    maxWidth: 190,
+    minHeight: 52,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 14,
+    backgroundColor: t.fondoSuave,
+  },
+  accesoIcono: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
   },
   notaFila: {
     flexDirection: 'row' as const,

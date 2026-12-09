@@ -1,8 +1,10 @@
+import { useMemo } from 'react';
 import { Text, View } from 'react-native';
 import { CapaPuntos, Circulos, Linea, Lineas, Marcador, type Region } from '../mapa';
 import { CocheEnMapa } from '../mapa/suave';
 import { estadoActual } from '../motor/estimador';
 import type { Objetivo } from '../motor/detector';
+import { puntosDeTramo, type TramoLento } from '../motor/flujo';
 import type { PosibleFalla } from '../motor/fallas';
 import type { Plan, Semaforo } from '../motor/tipos';
 import { nombreDias } from '../datos/camino';
@@ -11,18 +13,22 @@ import { textoPeligro } from '../datos/peligro';
 import { textoZonaRobo } from '../datos/robos';
 import { iconoMovilizacion, textoMovilizacion } from '../datos/movilizaciones';
 import type { Estacionado } from '../datos/estacionado';
+import { lugarEn, type LugarGuardado } from '../datos/lugaresGuardados';
 import type { Ajustes } from '../datos/almacen';
 import { restoDesde, type Linea as LineaRuta } from '../nav/geometria';
 import type { Progreso } from '../nav/navegador';
 import type { SemaforoEnRuta } from '../nav/semaforosEnRuta';
 import type { Lugar } from '../nav/servicios';
 import { iconoDeEmoji } from '../ui/iconos';
+import { MarcadorLugar } from '../ui/lugares';
 import { MarcadorIcono } from '../ui/marcadorIcono';
 import type { InfoRuta } from '../ui/navegacion';
 import { FASES, ROSA, SIN_DATOS } from '../ui/tema';
 import { CON_DATOS, MORADO, RUTA, RUTA_BORDE } from './constantes';
 import type { CapasVisibles } from './capasVisibles';
 import { styles } from './estilos';
+
+const NADA: TramoLento[] = [];
 
 interface Props {
   capas: CapasVisibles;
@@ -34,6 +40,7 @@ interface Props {
   noche: boolean;
   progreso: Progreso | null;
   lineaNavegando: LineaRuta | null;
+  lentosNav: TramoLento[]; // tráfico medido en lo que falta de la ruta
   manejando: boolean;
   posicion: { latitude: number; longitude: number } | null;
   rumboCoche: number;
@@ -52,6 +59,9 @@ interface Props {
   versionPrecios: number;
   setGasElegida: (g: Gasolinera) => void;
   llegada: Llegada | null;
+  lugares: LugarGuardado[];
+  paradas: Lugar[]; // paradas de la ruta
+  onLugar?: (l: LugarGuardado) => void; // sin esto, al tocarlo solo dice su nombre
 }
 
 /** Todo lo que se dibuja sobre el mapa: zonas, rutas, tianguis, tu coche, semáforos y marcadores. */
@@ -65,6 +75,7 @@ export function CapasMapa({
   noche,
   progreso,
   lineaNavegando,
+  lentosNav,
   manejando,
   posicion,
   rumboCoche,
@@ -83,6 +94,9 @@ export function CapasMapa({
   versionPrecios,
   setGasElegida,
   llegada,
+  lugares,
+  paradas,
+  onLugar,
 }: Props) {
   const {
     lista,
@@ -101,6 +115,22 @@ export function CapasMapa({
     verEstacionamientos,
   } = capas;
   const combustible = ajustes.combustible;
+  const lineaTrafico = navegando ? lineaNavegando : (opciones[elegida]?.ruta.linea ?? null);
+  const lentos = navegando ? lentosNav : (opciones[elegida]?.lentos ?? NADA);
+  const desde = navegando ? Math.floor((progreso?.a ?? 0) / 20) * 20 : 0;
+  const tramosLentos = useMemo(
+    () =>
+      lineaTrafico
+        ? lentos
+            .filter((x) => x.a1 > desde)
+            .map((x) => ({
+              puntos: puntosDeTramo(lineaTrafico, Math.max(x.a0, desde), x.a1),
+              color: x.nivel === 'pesado' ? FASES.rojo : FASES.amarillo,
+              ancho: navegando ? 9 : 7,
+            }))
+        : [],
+    [lineaTrafico, lentos, desde, navegando],
+  );
   return (
     <>
     {/* Zonas (debajo de los edificios): robos y encharcamientos */}
@@ -162,6 +192,9 @@ export function CapasMapa({
         ranura="ruta"
       />
     )}
+
+    {/* Donde se midió tráfico, la ruta se pinta de ámbar (lento) o rojo (muy lento) */}
+    {tramosLentos.length > 0 && <Lineas id="trafico" ranura="encima" extremos="butt" lineas={tramosLentos} />}
 
     {/* Calle que ocupa cada tianguis puesto: franja ancha + cinta roja/blanca (como barricada).
         Va encima de la ruta para que se note si tu camino pasa por ahí. Si la calle se dedujo solo por
@@ -295,7 +328,8 @@ export function CapasMapa({
     )}
 
     {/* Marcadores (vistas): destino, topes, auto estacionado, avisos del camino, gasolina... */}
-    {destino && (
+    {/* Si vas a uno de tus lugares, su figura hace de pin */}
+    {destino && !lugarEn(lugares, destino) && (
       <Marcador coordinate={destino} title={destino.nombre} description={destino.detalle} anchor="bottom">
         <View style={styles.pinDestino}>
           <View style={styles.pinCabeza}>
@@ -305,6 +339,23 @@ export function CapasMapa({
         </View>
       </Marcador>
     )}
+    {paradas.map((p, i) => (
+      <Marcador key={`par-${i}-${p.latitude},${p.longitude}`} coordinate={p} title={p.nombre} description="Parada" anchor="bottom">
+        <View style={styles.pinDestino}>
+          <View style={styles.pinCabeza}>
+            <Text style={styles.pinNumero}>{i + 1}</Text>
+          </View>
+          <View style={styles.pinPata} />
+        </View>
+      </Marcador>
+    ))}
+    {lugares.map((l) => (
+      <MarcadorLugar
+        key={`${l.id}-${l.icono}-${l.color}-${l.latitude},${l.longitude}`}
+        lugar={l}
+        onPress={onLugar && (() => onLugar(l))}
+      />
+    ))}
     {topesVisibles.map((t) => (
       <Marcador key={t.id} coordinate={t} title="Tope">
         <View style={styles.tope} />
