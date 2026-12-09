@@ -7,6 +7,12 @@ name: iPhone
 
 on:
   workflow_dispatch:
+    inputs:
+      mac:
+        description: Tipo de Mac (si una no consigue turno, usa la otra). No uses las "large": se cobran.
+        type: choice
+        default: macos-26-intel
+        options: [macos-26-intel, macos-26]
 
 permissions:
   contents: read
@@ -17,8 +23,8 @@ concurrency:
 
 jobs:
   compilar:
-    runs-on: macos-26 # Expo SDK 58 pide Xcode 26.4 o más nuevo
-    timeout-minutes: 45
+    runs-on: ${{ inputs.mac }} # Expo SDK 58 pide Xcode 26.4 o más nuevo
+    timeout-minutes: 75
     env:
       EXPO_NO_TELEMETRY: '1'
       EXPO_NO_GIT_STATUS: '1'
@@ -29,6 +35,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - run: xcodebuild -version && node -v
 
       - run: npm ci
 
