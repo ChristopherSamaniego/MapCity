@@ -61,8 +61,9 @@ export function Mapa({
   const t = useTema();
   const mapa = useRef<MapRef>(null);
   const camara = useRef<CameraRef>(null);
+  const [inicial] = useState(initialRegion); // solo cuenta al montarse
   const tamano = useRef<{ width: number; height: number } | null>(null);
-  const [vista, setVista] = useState({ rumbo: 0, zoom: zoomDeRegion(initialRegion) });
+  const [vista, setVista] = useState({ rumbo: 0, zoom: zoomDeRegion(inicial) });
   const { ficha, setFicha, acciones, fueMarcador } = useFicha();
   const estilo = useMemo(() => estiloMapa(noche, enfoque, tresD), [noche, enfoque, tresD]);
 
@@ -186,7 +187,7 @@ export function Mapa({
       >
         <Camera
           ref={camara}
-          initialViewState={{ center: lngLat(initialRegion), zoom: zoomDeRegion(initialRegion) }}
+          initialViewState={{ center: lngLat(inicial), zoom: zoomDeRegion(inicial) }}
           maxZoom={20}
         />
         {mostrarUbicacion && <UserLocation animated accuracy heading />}

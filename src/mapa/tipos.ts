@@ -41,6 +41,8 @@ export interface MapaProps {
   enfoque: boolean; // manejando o viendo rutas: sin negocios
   tresD: boolean;
   mostrarUbicacion?: boolean;
+  trafico?: boolean; // tráfico del mapa del sistema (solo react-native-maps)
+  margenAbajo?: number; // px que tapa un panel: ahí no va el aviso legal del mapa
   resaltar?: Coord | null; // edificio que se pinta en rosa (el destino)
   onRegionChangeComplete?: (r: Region) => void;
   /** El usuario movió el mapa con el dedo (arrastrar, pellizcar o girar). */
@@ -74,7 +76,8 @@ export interface LineaProps {
 
 export interface LineasProps {
   id: string;
-  lineas: { puntos: Coord[]; color: string; ancho: number }[];
+  lineas: { puntos: Coord[]; color: string; ancho: number; desfase?: number }[]; // desfase: px a la derecha (MapLibre)
+  porZoom?: boolean; // ancho y desfase son los de muy cerca; de lejos se adelgazan con la calle
   punteada?: number[];
   extremos?: 'round' | 'butt';
   ranura?: Ranura;

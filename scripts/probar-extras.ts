@@ -23,8 +23,15 @@ import { crearLinea } from '../src/nav/geometria';
 import type { Contingencia } from '../src/datos/contingencia';
 import { esCuota, PasoOsrm } from '../src/nav/servicios';
 import { costoGasolina } from '../src/datos/servicios';
+import * as osm from '../src/datos/osm';
+import { Detector } from '../src/motor/detector';
+import { claveSentido, cruceDe, estadoActual, estimarTodos, medidoPorSentido } from '../src/motor/estimador';
+import { esperaPromedio } from '../src/nav/semaforosEnRuta';
+import type { Evento } from '../src/motor/tipos';
+import { limpiar } from '../src/motor/errores';
 import { DetectorChoque } from '../src/motor/choque';
-import { CUADRO, type DatoFlujo, estimarRuta, franja, MedidorFlujo } from '../src/motor/flujo';
+import { type Calle, type DatosCalles, pintarCalles, prepararCalles } from '../src/motor/calles';
+import { codigo, CUADRO, type DatoFlujo, estimarRuta, franja, leerCodigo, MedidorFlujo } from '../src/motor/flujo';
 import { conTrafico, factorHora, loQueFalta, paraLlegar, ritmoPropio } from '../src/motor/trafico';
 import { compararHoy, rutinaAhora, rutinas, textoHoy, ViajeHecho } from '../src/motor/rutinas';
 import { LIMITES_CAPA, LIMITES_VISTAS, marcadores } from '../src/ui/marcadores';
@@ -377,7 +384,7 @@ const manejar = (medidor: MedidorFlujo, desde: number, metros: number, vel: (m: 
 };
 const inicioFlujo = miercoles(8, 2).getTime();
 const datosFlujo = manejar(new MedidorFlujo(), inicioFlujo, 3000, (m) => (m > 1300 && m < 1700 ? 2 : 10));
-revisar('flujo: mide hacia el norte y redondea la hora a 5 min', datosFlujo.length >= 8 && datosFlujo.every((d) => d.dir === 0 && d.t % 300000 === 0), datosFlujo);
+revisar('flujo: mide hacia el norte y redondea la hora a 5 min', datosFlujo.length >= 8 && datosFlujo.every((d) => leerCodigo(d.dir).oct === 0 && d.t % 300000 === 0), datosFlujo);
 revisar('flujo: nota el tramo lento', datosFlujo.some((d) => d.vel < 3) && datosFlujo.some((d) => d.vel > 9), datosFlujo.map((d) => d.vel));
 const cuadroA = (m: number) => Math.floor(desplazar({ latitude: 19.4, longitude: -99.15 }, 0, m).latitude / CUADRO);
 revisar(
@@ -395,6 +402,74 @@ revisar('flujo: un tramo parado alarga el viaje y se pinta', parada.total > sinD
 const rapida = estimarRuta(rutaF, 60, miercoles(8), 1, () => ({ v: 10, fuente: 'todos' }));
 revisar('flujo: si está libre, tarda menos que lo estimado', rapida.total < sinDatos.total * 0.6 && rapida.medido === 1 && rapida.vivo === 0, rapida);
 revisar('flujo: franjas', franja(miercoles(8)) === 'H8' && franja(dom) === 'D8' && franja(new Date(2026, 11, 12, 14)) === 'S14');
+
+// ---------- Tráfico pintado en las calles ----------
+revisar(
+  'calles: el código guarda dirección y carril',
+  [0, 3, 7].every((o) => [-4, 0, 4].every((c) => JSON.stringify(leerCodigo(codigo(o, c))) === JSON.stringify({ oct: o, carril: c }))) && codigo(7, 9) === 79 && codigo(0, -9) === 8,
+);
+// Tres calles paralelas a 50 m que van al norte (la de en medio es por la que se manejó) y una que cruza
+const alNorte = (este: number, sentido = 1): Calle => ({
+  clase: 'minor',
+  sentido,
+  puntos: [0, 1500, 3000].map((m) => desplazar(desplazar({ latitude: 19.4, longitude: -99.15 }, 90, este), 0, m)),
+});
+const cruce: Calle = { clase: 'primary', sentido: 0, puntos: [-500, 500].map((m) => desplazar(desplazar({ latitude: 19.4, longitude: -99.15 }, 0, 1500), 90, m)) };
+const todoElMapa = { norte: 90, sur: -90, oeste: -180, este: 180 };
+const porCuadro = (ds: DatoFlujo[]): DatosCalles => {
+  const m: DatosCalles = new Map();
+  for (const d of ds) m.set(`${d.i},${d.j}`, [...(m.get(`${d.i},${d.j}`) ?? []), { ...leerCodigo(d.dir), v: d.vel, vivo: true }]);
+  return m;
+};
+const pintadas = pintarCalles([prepararCalles([alNorte(-50), alNorte(0), alNorte(50), cruce], todoElMapa)], porCuadro(datosFlujo));
+const lonCalle = desplazar({ latitude: 19.4, longitude: -99.15 }, 0, 0).longitude;
+revisar('calles: solo se pinta por la que pasaste', pintadas.length >= 3 && pintadas.every((l) => l.puntos.every((p) => Math.abs(p.longitude - lonCalle) < 1e-5)), pintadas.map((l) => l.puntos[0].longitude));
+revisar('calles: el tramo lento sale de otro color', new Set(pintadas.map((l) => l.color)).size >= 2);
+const contrario = pintarCalles([prepararCalles([alNorte(0, -1)], todoElMapa)], porCuadro(datosFlujo));
+revisar('calles: no se pinta una calle que va al revés', contrario.length === 0);
+const doble = pintarCalles([prepararCalles([alNorte(0, 0)], todoElMapa)], porCuadro(datosFlujo));
+revisar('calles: en doble sentido se pinta solo tu lado', doble.length > 0 && doble.every((l) => l.desfase > 0 && l.puntos[0].latitude < l.puntos[l.puntos.length - 1].latitude));
+
+// ---------- Fallas: sin nada que diga dónde estabas ----------
+const limpio = limpiar('Error: falló https://router.project-osrm.org/route/v1/driving/-99.16317,19.42847;-99.1,19.5?x=1 en 19.42847, -99.16317');
+revisar('fallas: se quitan coordenadas y direcciones', !/99\.16|19\.42/.test(limpio) && limpio.includes('router.project-osrm.org'), limpio);
+revisar('fallas: se conserva el renglón del código', limpiar('at App (/var/containers/Bundle/ABC/main.jsbundle:1:24567)') === 'at App (main.jsbundle:1:24567)', limpiar('at App (/var/containers/Bundle/ABC/main.jsbundle:1:24567)'));
+
+// ---------- Semáforos: lo medido se guarda junto por cruce y se usa ----------
+const enCentro = osm.enRectangulo(19.4, -99.2, 19.45, -99.1);
+const doblado = enCentro.find((s) => osm.conSuCruce([s.id]).length >= 3)!;
+const delCruce = osm.conSuCruce([doblado.id]);
+revisar('semáforos: los de un mismo cruce se miden juntos', new Set(delCruce.map(cruceDe)).size === 1 && delCruce.every((id) => osm.conSuCruce([id]).length === delCruce.length));
+// Ciclo de 100 s: un coche cada ~25 min, cada uno medido en un semáforo distinto del mismo cruce y en dos sentidos
+const baseL = new Date(2026, 11, 7).getTime();
+const verdeEn = (dia: number, min: number, desfase: number) => baseL + dia * 86400e3 + (Math.floor((min * 60 - desfase) / 100) * 100 + desfase) * 1000;
+const arr = (id: string, sector: 'N' | 'E', verde: number): Evento => ({ tipo: 'arranque', semaforoId: id, sector, t: verde + 4000, distancia: 10, espera: 40 });
+const repartidos = [0, 1, 2].flatMap((d) =>
+  [0, 13, 31, 55].flatMap((m, i) => [arr(delCruce[i % 3], 'N', verdeEn(d, 720 + m, 17)), arr(delCruce[(i + 1) % 3], 'E', verdeEn(d, 725 + m, 67))]),
+);
+const aLas = baseL + 2 * 86400e3 + 13.2 * 3600e3;
+const pl = estimarTodos(repartidos, aLas).get(claveSentido(delCruce[2], 'N'));
+revisar('semáforos: juntando el cruce salen los tiempos', pl?.ciclo === 100 && estadoActual(pl, verdeEn(2, 800, 17) + 5000).fase === 'verde', pl);
+// Una sola persona, una vez al día, tres semanas
+const diario = Array.from({ length: 19 }, (_, d) => d).filter((d) => d % 7 < 5).map((d) => arr(doblado.id, 'N', verdeEn(d, 750 + ((d * 7) % 20), 17)));
+const unico = estimarTodos(diario, baseL + 21 * 86400e3 + 12.6 * 3600e3).get(claveSentido(doblado.id, 'N'));
+revisar('semáforos: basta una persona que pase diario', unico?.ciclo === 100 && unico.fuente === 'historico', unico);
+const alAzar = diario.map((e, i) => ({ ...e, t: e.t + ((i * 37) % 100) * 1000 }));
+revisar('semáforos: si no hay patrón, no se inventan tiempos', estimarTodos(alAzar, baseL + 21 * 86400e3 + 12.6 * 3600e3).size === 0);
+const med = medidoPorSentido(diario.slice(0, 3), baseL + 10 * 86400e3).get(claveSentido(doblado.id, 'N'));
+revisar('semáforos: desde la primera vez se ve que aprende', med?.paradas === 3 && med.espera === 40, med);
+revisar('semáforos: la espera medida cuenta para tu llegada', esperaPromedio() === 15 && esperaPromedio(undefined, med) > 24);
+// Detenido casi encima del punto del mapa: avanzar 4 m en la fila no es cruzar
+const luz = { id: 'x', latitude: 19.4, longitude: -99.15, tipo: 'vehicular' as const };
+const detS = new Detector(() => [luz]);
+let tS = 0;
+const pasoS = (m: number, v: number) => detS.procesar({ ...desplazar(luz, 0, m), t: (tS += 1000), velocidad: v, rumbo: 0 });
+for (let m = -60; m < -6; m += 6) pasoS(m, 6);
+for (let i = 0; i < 20; i++) pasoS(-6, 0);
+const enFila = [...pasoS(-4, 2), ...pasoS(-2, 2), ...pasoS(-2, 0)];
+for (let i = 0; i < 20; i++) pasoS(-2, 0);
+const alCruzar = [2, 6, 12, 20, 30].flatMap((m) => pasoS(m, 6));
+revisar('semáforos: avanzar en la fila no cuenta como cruzar', enFila.length === 0 && alCruzar.length === 1, { enFila, alCruzar });
 
 // ---------- Mantenimiento ----------
 let mant: Mantenimiento = { ...MANTENIMIENTO_INICIAL, km: 300, servicios: { aceite: { cada: 10000, desde: 0 } } };

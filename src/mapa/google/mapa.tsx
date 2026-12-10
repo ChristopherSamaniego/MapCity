@@ -1,4 +1,4 @@
-// Mapa para Expo Go: react-native-maps (Apple Maps en iPhone, Google Maps en Android). Misma forma
+// Mapa del sistema (Expo Go, y en iPhone el de tráfico en vivo): react-native-maps. Misma forma
 // de trabajar que la versión MapLibre; sin el 3D propio (coche 3D y edificio del destino), pero con
 // los edificios 3D del mapa del sistema al inclinar la cámara.
 
@@ -20,6 +20,8 @@ export function Mapa({
   enfoque,
   tresD,
   mostrarUbicacion,
+  trafico = false,
+  margenAbajo = 0,
   onRegionChangeComplete,
   onGesto,
   onPress,
@@ -27,8 +29,9 @@ export function Mapa({
   children,
 }: MapaProps) {
   const mapa = useRef<MapView>(null);
+  const [inicial] = useState(initialRegion); // solo cuenta al montarse
   const { ficha, setFicha, acciones, fueMarcador } = useFicha();
-  const [vista, setVista] = useState<Vista>({ rumbo: 0, zoom: zoomDeRegion(initialRegion) });
+  const [vista, setVista] = useState<Vista>({ rumbo: 0, zoom: zoomDeRegion(inicial) });
   // Un toque no cuenta como gesto: solo arrastrar más de unos píxeles o usar dos dedos
   const toque = useRef<{ x: number; y: number; avisado: boolean } | null>(null);
 
@@ -78,16 +81,17 @@ export function Mapa({
             toque.current = { x: 0, y: 0, avisado: true };
             onGesto?.();
           }}
-          initialRegion={initialRegion}
+          initialRegion={inicial}
           showsUserLocation={mostrarUbicacion}
           showsMyLocationButton={false}
           showsCompass={false}
           showsPointsOfInterests={!enfoque}
           showsBuildings={!enfoque || tresD}
-          showsTraffic={false}
+          showsTraffic={trafico}
+          legalLabelInsets={margenAbajo ? { top: 0, right: 0, bottom: margenAbajo, left: 10 } : undefined}
           showsIndoors={false}
           toolbarEnabled={false}
-          mapType={Platform.OS === 'ios' && enfoque ? 'mutedStandard' : 'standard'}
+          mapType={Platform.OS === 'ios' && enfoque && !trafico ? 'mutedStandard' : 'standard'}
           userInterfaceStyle="dark"
           customMapStyle={Platform.OS === 'android' ? estiloGoogle(noche, enfoque) : undefined}
           onRegionChangeComplete={(r) => {

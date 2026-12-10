@@ -3,12 +3,12 @@
 // Todas siguen el tema (claro de día, oscuro de noche).
 
 import { type ComponentRef, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Dimensions, Keyboard, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Dimensions, Keyboard, type LayoutChangeEvent, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { agregarReciente, cargarRecientes, esFijo, type Fijo, type LugarGuardado, NOMBRE_FIJO } from '../datos/lugaresGuardados';
 import type { TramoLento } from '../motor/flujo';
 import { horaCorta } from '../motor/horarios';
 import { Estado, Fase, Plan, Punto } from '../motor/tipos';
-import { buscarDireccion } from '../nav/geocodificador';
+import { buscarDireccion, buscarEnTelefono } from '../nav/geocodificador';
 import { formatoDistancia, formatoDuracion } from '../nav/geometria';
 import { textoManiobra } from '../nav/instrucciones';
 import { Progreso } from '../nav/navegador';
@@ -86,6 +86,7 @@ export function Buscador({
     const id = setTimeout(() => {
       setCargando(true);
       buscarLugares(texto, cercaRef.current)
+        .catch(() => (vigente ? buscarEnTelefono(texto) : []))
         .then((r) => vigente && (setResultados(r), setError(false)))
         .catch(() => vigente && setError(true))
         .finally(() => vigente && setCargando(false));
@@ -344,8 +345,16 @@ export function OpcionesRuta({
   onQuitarParada,
   onGuardarLugar,
   onTrafico,
+  viendoTrafico,
+  onVerRutas,
+  onQuitarTrafico,
+  onAlto,
 }: {
-  onTrafico?: () => void; // ver el tráfico de este momento
+  onTrafico?: () => void; // ver el tráfico de este momento en el mapa
+  viendoTrafico: boolean; // el panel se hace chico para dejar ver el mapa
+  onVerRutas: () => void; // volver al panel completo, con el tráfico puesto
+  onQuitarTrafico: () => void;
+  onAlto: (px: number) => void; // cuánto tapa el panel desde abajo de la pantalla
   onGuardarLugar?: () => void; // guardar el destino en tus lugares (si no está ya)
   llegada?: string | null;
   paradas: Lugar[]; // en el orden en que se pasa por ellas
@@ -369,13 +378,46 @@ export function OpcionesRuta({
     (m, o, i) => (o.total < opciones[m].total ? i : m),
     0,
   );
+  // Solo se presume la diferencia si la hay: con empate no es "la de menos semáforos"
+  const haySemaforos = opciones.some((o) => o.semaforos !== opciones[0].semaforos);
   const menosSemaforos = opciones.reduce((m, o, i) => (o.semaforos < opciones[m].semaforos ? i : m), 0);
   const masSegura = opciones.reduce((m, o, i) => (o.peligrosos < opciones[m].peligrosos ? i : m), 0);
   const hayDiferencia = opciones.some((o) => o.peligrosos !== opciones[masSegura].peligrosos);
   const varias = opciones.length > 1;
   const [verPronostico, setVerPronostico] = useState(false);
+  const medir = (ev: LayoutChangeEvent) =>
+    onAlto(Math.round(ev.nativeEvent.layout.height + estilosPanel(t).bottom));
+  const una = opciones[elegida];
+  if (viendoTrafico && una)
+    return (
+      <View style={e.panel} onLayout={medir}>
+        <View style={e.agarradera} />
+        <View style={e.filaOpcion}>
+          <Text style={e.opcionTiempo}>{formatoDuracion(una.total)}</Text>
+          <Text style={[e.detalle, { flexShrink: 1 }]} numberOfLines={1}>
+            {formatoDistancia(una.ruta.distancia)} · {destino.nombre}
+          </Text>
+        </View>
+        <View style={e.datosRuta}>
+          <Leyenda color="#f2a33a" texto="Lento" />
+          <Leyenda color="#e0483e" texto="Muy lento" />
+          <Text style={[e.nota, { flexGrow: 1 }]}>Sin color: fluye</Text>
+          <Pressable onPress={onQuitarTrafico} hitSlop={10}>
+            <Text style={[e.nota, { color: t.textoAcento, fontWeight: '700' }]}>Quitar</Text>
+          </Pressable>
+        </View>
+        <View style={[e.fila, { marginTop: 4 }]}>
+          <Pressable style={[e.boton, e.botonSecundario, { flex: 1 }]} onPress={onVerRutas}>
+            <Text style={e.botonTextoSec}>Ver rutas</Text>
+          </Pressable>
+          <Pressable style={[e.boton, { flex: 1 }]} onPress={onIniciar}>
+            <Text style={e.botonTexto}>Iniciar</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
   return (
-    <View style={e.panel}>
+    <View style={e.panel} onLayout={medir}>
       <View style={e.agarradera} />
       <Text style={e.titulo} numberOfLines={1}>
         {destino.nombre}
@@ -397,15 +439,14 @@ export function OpcionesRuta({
       {opciones.map((o, i) => {
         const etiquetas = [
           varias && i === masRapida && 'Más rápida',
-          varias && i === menosSemaforos && 'Menos semáforos',
+          haySemaforos && i === menosSemaforos && 'Menos semáforos',
           hayDiferencia && i === masSegura && 'Más segura',
         ].filter((x): x is string => !!x);
         return (
           <Pressable key={i} style={[e.opcion, i === elegida && e.opcionElegida]} onPress={() => onElegir(i)}>
-            <View style={e.fila}>
+            <View style={e.filaOpcion}>
               <Text style={e.opcionTiempo}>{formatoDuracion(o.total)}</Text>
               <Text style={e.detalle}>{formatoDistancia(o.ruta.distancia)}</Text>
-              <View style={{ flex: 1 }} />
               {etiquetas.map((x) => (
                 <Text key={x} style={e.etiqueta}>
                   {x}
@@ -438,7 +479,7 @@ export function OpcionesRuta({
               {o.baches > 0 && <Dato icono="bache" color={t.ambar} texto={`${o.baches} baches confirmados`} />}
               {!!o.robos && <Dato icono="robo" color={t.rojo} texto={`${o.robos} zonas con robos a automovilistas`} />}
               {o.costo != null && (
-                <Dato icono="gasolina" texto={`~${Math.round(o.costo)}${o.ruta.cuota ? ' + casetas' : ''}`} />
+                <Dato icono="gasolina" texto={`~$${Math.round(o.costo)}${o.ruta.cuota ? ' + casetas' : ''}`} />
               )}
               {o.costo == null && o.ruta.cuota && <Dato icono="tarjeta" texto="Con casetas" />}
             </View>
@@ -481,7 +522,7 @@ export function OpcionesRuta({
       {!cargando && opciones.length > 0 && (
         <View style={e.acciones}>
           <Accion icono="reloj" texto="¿Cuándo salir?" onPress={() => setVerPronostico((x) => !x)} />
-          {onTrafico && <Accion icono="coche" texto="Ver tráfico en vivo" onPress={onTrafico} />}
+          {onTrafico && <Accion icono="trafico" texto="Tráfico en vivo" onPress={onTrafico} />}
           {onParada && (
             <Accion icono={eligiendoParada ? 'cerrar' : 'mas'} texto={eligiendoParada ? 'Cancelar parada' : 'Parada'} onPress={onParada} />
           )}
@@ -554,6 +595,16 @@ function Accion({ icono, texto, onPress }: { icono: NombreIcono; texto: string; 
       <Icono nombre={icono} tam={15} color={t.acento} />
       <Text style={e.accionTexto}>{texto}</Text>
     </Pressable>
+  );
+}
+
+function Leyenda({ color, texto }: { color: string; texto: string }) {
+  const e = useEstilos(estilos);
+  return (
+    <View style={e.dato}>
+      <View style={{ width: 16, height: 4, borderRadius: 2, backgroundColor: color }} />
+      <Text style={e.nota}>{texto}</Text>
+    </View>
   );
 }
 
@@ -1068,6 +1119,14 @@ const estilos = (t: Tema) => ({
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
     gap: 10,
+  },
+  // Si las etiquetas no caben junto al tiempo, pasan al renglón de abajo
+  filaOpcion: {
+    flexDirection: 'row' as const,
+    flexWrap: 'wrap' as const,
+    alignItems: 'center' as const,
+    columnGap: 8,
+    rowGap: 4,
   },
   llegada: {
     backgroundColor: t.acentoSuave,

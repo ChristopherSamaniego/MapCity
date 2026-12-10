@@ -106,7 +106,7 @@ export function descubrir(
     // embotellamiento (salidas al azar, una tras otra) parecería un semáforo.
     const distintos = agruparVerdes(verdes);
     if (distintos.length < MIN_VERDES) continue;
-    const ciclo = estimarCiclo(distintos);
+    const ciclo = estimarCiclo([distintos]);
     if (!ciclo || ciclo.pares < MIN_PARES || ciclo.coherencia < MIN_COHERENCIA) continue;
 
     // Id estable: celda de ~55 m de la línea de alto + sentido

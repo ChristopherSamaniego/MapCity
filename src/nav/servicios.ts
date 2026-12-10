@@ -1,12 +1,14 @@
 // Búsqueda de lugares (Photon) y cálculo de rutas (OSRM), ambos sobre OpenStreetMap y sin llave.
-// OJO: los servidores públicos son para pruebas y uso moderado. Para publicar la app conviene
-// hospedar OSRM/Photon propios (ver servidores/LEEME.md y src/nav/urls.ts).
+// Los servidores públicos son para uso moderado y pueden caerse: las rutas tienen otro de respaldo
+// (respaldo.ts) y el buscador, el geocodificador del teléfono. Con muchos usuarios conviene hospedar
+// los propios (ver servidores/LEEME.md y src/nav/urls.ts).
 
 import { distancia } from '../motor/geo';
 import { Punto } from '../motor/tipos';
 import { crearLinea, Linea } from './geometria';
 import { Maniobra } from './instrucciones';
-import { OSRM, PHOTON } from './urls';
+import { pedirOsrm, traer } from './respaldo';
+import { PHOTON } from './urls';
 
 const ZMVM = '-99.45,19.05,-98.75,19.95'; // oeste, sur, este, norte
 const ENCABEZADOS = { 'User-Agent': 'MapCity/0.1' };
@@ -20,8 +22,8 @@ export async function buscarLugares(texto: string, cerca?: Punto | null): Promis
   const q = texto.trim();
   if (q.length < 3) return [];
   let url = `${PHOTON}?q=${encodeURIComponent(q)}&limit=6&bbox=${ZMVM}`;
-  if (cerca) url += `&lat=${cerca.latitude.toFixed(4)}&lon=${cerca.longitude.toFixed(4)}`;
-  const r = await fetch(url, { headers: ENCABEZADOS });
+  if (cerca) url += `&lat=${cerca.latitude.toFixed(2)}&lon=${cerca.longitude.toFixed(2)}`;
+  const r = await traer(url, { headers: ENCABEZADOS }, 6000);
   if (!r.ok) throw new Error(`Búsqueda falló: ${r.status}`);
   const json = (await r.json()) as {
     features: { geometry: { coordinates: [number, number] }; properties: Record<string, string | undefined> }[];
@@ -114,11 +116,9 @@ export async function calcularRutaPor(
 
 async function pedirRutas(puntos: Punto[], rumbo?: number | null): Promise<Ruta[]> {
   const coords = puntos.map((p) => `${p.longitude},${p.latitude}`).join(';');
-  let url = `${OSRM}${coords}?overview=full&geometries=geojson&steps=true&alternatives=${puntos.length === 2 ? 3 : 'false'}`;
-  if (rumbo != null) url += `&bearings=${Math.round(rumbo) % 360},60${';'.repeat(puntos.length - 1)}`;
-  const r = await fetch(url, { headers: ENCABEZADOS });
-  if (!r.ok) throw new Error(`Ruta falló: ${r.status}`);
-  const json = (await r.json()) as {
+  const consulta = `${coords}?overview=full&geometries=geojson&steps=true&alternatives=${puntos.length === 2 ? 3 : 'false'}`;
+  const conRumbo = rumbo != null ? `&bearings=${Math.round(rumbo) % 360},60${';'.repeat(puntos.length - 1)}` : '';
+  interface Respuesta {
     code: string;
     routes: {
       distance: number;
@@ -126,7 +126,10 @@ async function pedirRutas(puntos: Punto[], rumbo?: number | null): Promise<Ruta[
       geometry: { coordinates: [number, number][] };
       legs: { steps: PasoOsrm[] }[];
     }[];
-  };
+  }
+  let json = await pedirOsrm<Respuesta>(consulta + conRumbo);
+  // Ninguna calle cerca va hacia ese rumbo (estacionamiento, brújula mal): mejor una ruta sin él que nada
+  if (json.code !== 'Ok' && conRumbo) json = await pedirOsrm<Respuesta>(consulta);
   if (json.code !== 'Ok') throw new Error(`Sin ruta: ${json.code}`);
   return json.routes.map((ruta) => {
     const linea = crearLinea(ruta.geometry.coordinates.map(([lon, lat]) => ({ latitude: lat, longitude: lon })));

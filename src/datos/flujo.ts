@@ -4,7 +4,9 @@
 //  - Del servidor baja lo de todos: lo de hace unos minutos y lo habitual a cada hora.
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { type BuscarFlujo, CUADRO, type DatoFlujo, franja, piezasDe } from '../motor/flujo';
+import { type BuscarFlujo, codigosCerca, CUADRO, type DatoFlujo, franja, leerCodigo, piezasDe } from '../motor/flujo';
+import type { DatosCalles } from '../motor/calles';
+import type { Region } from '../mapa';
 import type { Linea } from '../nav/geometria';
 import { rpc } from './baches';
 import { servidorConfigurado } from './servidor';
@@ -98,6 +100,13 @@ const vivos = new Map<string, { v: number; t: number }>(); // "i,j,dir"
 const deTodos = new Map<string, number>(); // "i,j,dir,H8" → m/s
 const zonas = new Map<string, number>();
 
+type FilaFlujo = [i: number, j: number, dir: number, franja: string, v: number];
+function guardarFilas(filas: FilaFlujo[]) {
+  for (const [i, j, dir, f, v] of filas)
+    if (f === 'vivo') vivos.set(`${i},${j},${dir}`, { v, t: Date.now() });
+    else deTodos.set(`${i},${j},${dir},${f}`, v);
+}
+
 /** Baja el tráfico de las zonas por las que pasa la línea. true si llegó algo. */
 export async function actualizarFlujo(linea: Linea): Promise<boolean> {
   await cargarFlujo();
@@ -112,15 +121,13 @@ export async function actualizarFlujo(linea: Linea): Promise<boolean> {
       const [a, b] = k.split(':').map(Number);
       zonas.set(k, Date.now());
       try {
-        const filas = await rpc<[number, number, number, string, number][]>('flujo_en', {
+        const filas = await rpc<FilaFlujo[]>('flujo_en', {
           sur: a * ZONA,
           oeste: b * ZONA,
           norte: (a + 1) * ZONA,
           este: (b + 1) * ZONA,
         });
-        for (const [i, j, dir, f, v] of filas)
-          if (f === 'vivo') vivos.set(`${i},${j},${dir}`, { v, t: Date.now() });
-          else deTodos.set(`${i},${j},${dir},${f}`, v);
+        guardarFilas(filas);
         return filas.length > 0;
       } catch (e) {
         zonas.delete(k);
@@ -132,14 +139,76 @@ export async function actualizarFlujo(linea: Linea): Promise<boolean> {
   return llego.some(Boolean);
 }
 
+// ---------- Para pintar las calles del mapa ----------
+const zonasMapa = new Map<string, number>();
+let sinMapa = false; // el servidor aún no tiene flujo_mapa
+
+/** Baja lo de este momento y lo de esta hora en lo que se ve del mapa. */
+export async function actualizarFlujoMapa(r: Region): Promise<void> {
+  await cargarFlujo();
+  if (!servidorConfigurado || sinMapa) return;
+  const de = (x: number) => Math.floor(x / ZONA);
+  const faltan: [number, number][] = [];
+  for (let a = de(r.latitude - r.latitudeDelta / 2); a <= de(r.latitude + r.latitudeDelta / 2); a++)
+    for (let b = de(r.longitude - r.longitudeDelta / 2); b <= de(r.longitude + r.longitudeDelta / 2); b++)
+      if (Date.now() - (zonasMapa.get(`${a}:${b}`) ?? 0) > VIGENCIA_ZONA) faltan.push([a, b]);
+  await Promise.all(
+    faltan.slice(0, MAX_ZONAS).map(async ([a, b]) => {
+      const k = `${a}:${b}`;
+      zonasMapa.set(k, Date.now());
+      try {
+        guardarFilas(await rpc<FilaFlujo[]>('flujo_mapa', { sur: a * ZONA, oeste: b * ZONA }));
+      } catch (e) {
+        zonasMapa.delete(k);
+        sinMapa ||= noExiste(e);
+      }
+    }),
+  );
+}
+
+/** Todo lo que se sabe de ahora, por cuadro ("i,j"): lo de este momento, lo de todos a esta hora y lo tuyo. */
+export function flujoAhora(): DatosCalles {
+  const ahora = Date.now();
+  const res: DatosCalles = new Map();
+  const poner = (i: string, j: string, dir: number, v: number, vivo = false) => {
+    if (dir < 8) return; // de antes de anotar el carril
+    const k = `${i},${j}`;
+    const lista = res.get(k) ?? [];
+    if (!lista.length) res.set(k, lista);
+    const { oct, carril } = leerCodigo(dir);
+    const ya = lista.find((x) => x.oct === oct && x.carril === carril);
+    if (!ya) lista.push({ oct, carril, v, vivo });
+  };
+  for (const [k, x] of vivos)
+    if (ahora - x.t < VIVO) {
+      const [i, j, dir] = k.split(',');
+      poner(i, j, Number(dir), x.v, true);
+    }
+  const f = franja(new Date(ahora));
+  for (const [k, v] of deTodos)
+    if (k.endsWith(`,${f}`)) {
+      const [i, j, dir] = k.split(',');
+      poner(i, j, Number(dir), v);
+    }
+  for (const cuando of [ahora, ahora - HORA, ahora + HORA]) {
+    const fl = `,${franja(new Date(cuando))}`;
+    for (const [k, x] of local)
+      if (k.endsWith(fl)) {
+        const [i, j, dir] = k.split(',');
+        poner(i, j, Number(dir), 1 / x[1]);
+      }
+  }
+  return res;
+}
+
 const HORA = 3600e3;
 /** Lo mejor que se sabe de un cuadro, hacia esa dirección y a esa hora. */
 export const buscarFlujo: BuscarFlujo = (i, j, dir, cuando) => {
   const ahora = Date.now();
   const t = cuando.getTime();
   const franjas = [t, t - HORA, t + HORA].map((x) => franja(new Date(x)));
-  // La calle puede quedar en el límite entre dos direcciones
-  for (const d of [dir, (dir + 1) % 8, (dir + 7) % 8]) {
+  // La calle puede quedar en el límite entre dos direcciones o dos carriles
+  for (const d of codigosCerca(dir)) {
     const k = `${i},${j},${d}`;
     const vivo = vivos.get(k);
     if (vivo && ahora - vivo.t < VIVO && Math.abs(t - ahora) < FUTURO_VIVO) return { v: vivo.v, fuente: 'vivo' };

@@ -1,7 +1,7 @@
 // Pantalla de ajustes: lo que se configura una vez (voz, avisos, placa) y la información de los
 // datos. Así el panel principal queda libre para lo que importa al salir: a dónde vas.
 
-import { ReactNode } from 'react';
+import { ReactNode, useState } from 'react';
 import { Modal, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { Ajustes, ModoVoz } from '../datos/almacen';
 import { NOMBRE_COMBUSTIBLE } from '../datos/servicios';
@@ -9,12 +9,13 @@ import { Holograma } from '../motor/hoyNoCircula';
 import type { Mantenimiento } from '../motor/mantenimiento';
 import { ENGOMADO, textoPeriodos } from '../motor/tramites';
 import { PERIODO_ROBOS } from '../datos/robos';
-import { abrir, LIGAS, verificentrosCerca } from '../datos/ligas';
-import type { Punto } from '../motor/tipos';
+import { abrir, LIGAS } from '../datos/ligas';
 import { SeccionMantenimiento } from './mantenimiento';
 import { Semaforito } from './navegacion';
-import { MAPA_PROPIO } from '../mapa';
+import { PantallaPrivacidad } from './privacidad';
+import { HAY_TRAFICO, MAPA_PROPIO } from '../mapa';
 import { COLORES_COCHE, CocheVista, DISENOS, disenoConColor } from '../mapa/disenos';
+import { APRENDIENDO } from '../principal/constantes';
 import { Icono, NombreIcono } from './iconos';
 import { FASES, LETRA, SIN_DATOS, Tema, useEstilos, useTema } from './tema';
 
@@ -22,6 +23,7 @@ export interface InfoDatos {
   semaforos: number;
   descubiertos: number;
   conTiempos: number;
+  aprendiendo: number;
   propias: number;
   deOtros: number | null; // null = sin servidor
 }
@@ -33,7 +35,7 @@ export function PantallaAjustes({
   semana,
   mantenimiento,
   onMantenimiento,
-  cerca,
+  onVerificentros,
   onBorrarRecientes,
   onCambiar,
   onCerrar,
@@ -44,13 +46,14 @@ export function PantallaAjustes({
   semana: string | null; // resumen de los últimos 7 días
   mantenimiento: Mantenimiento;
   onMantenimiento: (cambio: (m: Mantenimiento) => Mantenimiento) => void;
-  cerca: Punto | null;
+  onVerificentros: () => void; // verlos en el mapa
   onBorrarRecientes: () => void;
   onCambiar: (c: Partial<Ajustes>) => void;
   onCerrar: () => void;
 }) {
   const t = useTema();
   const e = useEstilos(estilos);
+  const [verPrivacidad, setVerPrivacidad] = useState(false);
   const interruptor = (clave: keyof Ajustes, titulo: string, nota?: string) => (
     <View style={e.opcion}>
       <View style={{ flex: 1 }}>
@@ -150,11 +153,11 @@ export function PantallaAjustes({
           </Seccion>
 
           <Seccion titulo="Trámites">
-            <Liga icono="pin" texto="Verificentros cerca de ti" onPress={() => verificentrosCerca(cerca)} />
+            <Liga icono="pin" texto="Verificentros cerca de ti, en el mapa" onPress={onVerificentros} />
             <Liga icono="calendario" texto="Citas de verificación (SEDEMA)" onPress={() => abrir(LIGAS.citasVerificacion)} />
             <Liga icono="tarjeta" texto="Multas y adeudos de tu placa (Finanzas)" onPress={() => abrir(LIGAS.adeudos)} />
             <Liga icono="camara" texto="Fotocívicas: tus puntos (con Llave CDMX)" onPress={() => abrir(LIGAS.fotocivicas)} />
-            <Text style={e.nota}>Se abren las páginas oficiales del gobierno de la CDMX; MapCity no ve tus datos.</Text>
+            <Text style={e.nota}>Los demás abren las páginas oficiales del gobierno de la CDMX; MapCity no ve tus datos.</Text>
           </Seccion>
 
           {!!semana && (
@@ -279,11 +282,23 @@ export function PantallaAjustes({
               'Vista 3D al manejar',
               'Mapa inclinado con edificios; apágala para ver las calles planas',
             )}
+            {interruptor(
+              'calles',
+              'Tráfico de MapCity',
+              'Pinta en las calles lo que miden los teléfonos con la app: verde fluye, ámbar va lento, rojo muy lento. Más fuerte lo de este momento; más tenue lo de siempre a esta hora',
+            )}
+            {HAY_TRAFICO &&
+              interruptor(
+                'trafico',
+                'Tráfico de Apple en vivo',
+                'Pinta en el mapa dónde está lento ahora. El fondo pasa a ser el de Apple, que es quien da el tráfico',
+              )}
           </Seccion>
 
           <Seccion titulo="Qué significa cada marca">
             <View style={e.leyenda}>
               <Marca color={SIN_DATOS} texto="Semáforo sin datos" />
+              <Marca color={APRENDIENDO} texto="Aprendiendo sus tiempos" />
               <Marca color={t.acento} texto="Con tiempos estimados" />
               <Marca color={FASES.verde} texto="En verde ahora" />
               <Marca color={FASES.rojo} texto="En rojo ahora" />
@@ -306,7 +321,7 @@ export function PantallaAjustes({
             <Text style={e.detalle}>
               {info.semaforos.toLocaleString('es-MX')} semáforos en el mapa
               {info.descubiertos ? ` + ${info.descubiertos} descubiertos por la app` : ''} · {info.conTiempos} con
-              tiempos estimados
+              tiempos estimados y {info.aprendiendo} aprendiendo
             </Text>
             <Text style={e.detalle}>
               {info.propias} mediciones tuyas
@@ -319,12 +334,15 @@ export function PantallaAjustes({
               teléfono. Para saber la dirección de un pin o de una calle con número se usa el servicio de mapas del
               teléfono (Apple o Google).
             </Text>
+            <Liga icono="robo" texto="Aviso de privacidad" onPress={() => setVerPrivacidad(true)} />
+            <Liga icono="brujula" texto="Corregir un error del mapa (OpenStreetMap)" onPress={() => abrir(LIGAS.corregirMapa)} />
             <Pressable onPress={onBorrarRecientes} hitSlop={8}>
               <Text style={[e.nota, { color: t.textoAcento, paddingVertical: 4 }]}>Borrar búsquedas recientes</Text>
             </Pressable>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 4 }}>
               <Semaforito fase="verde" chico />
               <Text style={[e.nota, { flex: 1 }]}>
+                Rutas: OSRM y FOSSGIS, con datos de OpenStreetMap · Lugares: Photon (komoot) ·
                 Semáforos, topes y señales © colaboradores de OpenStreetMap (ODbL) y Mapillary (CC BY-SA) · Fotocívicas,
                 hechos de tránsito, límites de velocidad, tianguis, encharcamientos, escuelas, estacionamientos y
                 parquímetros: Datos Abiertos CDMX (CC BY 4.0) · Precios de gasolina: CRE · Clima: Open-Meteo (CC BY 4.0) · Marchas y eventos: agenda diaria de la SSC CDMX · Robos: carpetas de investigación FGJ CDMX (CC BY 4.0)
@@ -333,6 +351,7 @@ export function PantallaAjustes({
           </Seccion>
         </ScrollView>
       </View>
+      <PantallaPrivacidad visible={verPrivacidad} onCerrar={() => setVerPrivacidad(false)} />
     </Modal>
   );
 }

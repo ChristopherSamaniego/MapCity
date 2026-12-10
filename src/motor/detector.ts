@@ -21,6 +21,7 @@ const RADIO_PARADA = 100; // m: semáforo delante a lo más a esta distancia al 
 const RADIO_APROX = 80; // m: empieza a seguir un posible pase
 const ANGULO = 40; // grados de tolerancia entre el rumbo y el semáforo
 const DIST_CRUCE = 20; // m: se considera que pasó por el semáforo
+const AVANCE_CRUCE = 12; // m que debe avanzar desde donde estaba detenido
 const TIMEOUT_SALIDA = 60000; // ms para confirmar que cruzó tras arrancar
 
 export interface Objetivo {
@@ -52,7 +53,7 @@ type Estado =
   | { modo: 'movimiento' }
   | { modo: 'deteniendose'; desde: number }
   | { modo: 'detenido'; desde: number; objetivo: Objetivo | null }
-  | { modo: 'saliendo'; paradaDesde: number; tArranque: number; objetivo: Objetivo; dMin: number };
+  | { modo: 'saliendo'; paradaDesde: number; tArranque: number; desde: Punto; objetivo: Objetivo; dMin: number };
 
 interface Aproximacion {
   objetivo: Objetivo;
@@ -179,6 +180,7 @@ export class Detector {
                 modo: 'saliendo',
                 paradaDesde: e.desde,
                 tArranque: m.t,
+                desde: { latitude: m.latitude, longitude: m.longitude },
                 objetivo: e.objetivo,
                 dMin: distancia(m, e.objetivo.semaforo),
               }
@@ -188,7 +190,9 @@ export class Detector {
       }
       case 'saliendo': {
         const d = distancia(m, e.objetivo.semaforo);
-        const cruzo = d < 8 || (e.dMin < DIST_CRUCE && d > e.dMin + 5);
+        // Detenido casi encima del punto del mapa, avanzar un par de metros en la fila no es cruzar
+        const avance = distancia(m, e.desde);
+        const cruzo = avance >= AVANCE_CRUCE && (d < 8 || (e.dMin < DIST_CRUCE && d > e.dMin + 5));
         e.dMin = Math.min(e.dMin, d);
         if (cruzo) {
           eventos.push({

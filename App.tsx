@@ -7,7 +7,7 @@ import * as Speech from 'expo-speech';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { Accelerometer } from 'expo-sensors';
 import { Objetivo, semaforoAdelante } from './src/motor/detector';
-import { claveSentido, estadoActual, estimarTodos } from './src/motor/estimador';
+import { claveSentido, cruceDe, estadoActual, estimarTodos, medidoPorSentido } from './src/motor/estimador';
 import {
   consejoOndaVerde,
   ondaCorredor,
@@ -45,6 +45,7 @@ import { Overpass_700Bold } from '@expo-google-fonts/overpass/700Bold';
 import { Overpass_800ExtraBold } from '@expo-google-fonts/overpass/800ExtraBold';
 import { Overpass_900Black } from '@expo-google-fonts/overpass/900Black';
 import {
+  HAY_TRAFICO,
   Mapa,
   type MapaRef,
   type Region,
@@ -147,7 +148,7 @@ import {
   SemaforoProximo,
   textoEstado,
 } from './src/ui/navegacion';
-import { CDMX, QUIETO_FIN, SEG_ATENTO, V_AUTO, V_BLOQUEO, V_RUMBO_GPS, VOLVER_A_SEGUIR, camaraManejo, camaraVista, metrosRedondos, mitad, suavizarAngulo, type LimiteActual, type Viaje } from './src/principal/constantes';
+import { CDMX, enRegion, QUIETO_FIN, SEG_ATENTO, V_AUTO, V_BLOQUEO, V_RUMBO_GPS, VOLVER_A_SEGUIR, camaraManejo, camaraVista, margenesRuta, metrosRedondos, mitad, suavizarAngulo, type LimiteActual, type Viaje } from './src/principal/constantes';
 import { useDatosCiudad } from './src/principal/useDatosCiudad';
 import { useCapasVisibles } from './src/principal/capasVisibles';
 import { useLugares } from './src/principal/useLugares';
@@ -158,8 +159,10 @@ import { horaCorta } from './src/motor/horarios';
 import { actualizarFlujo, buscarFlujo, cargarFlujo, olvidarPendientes, subirFlujo } from './src/datos/flujo';
 import { estimarRuta, type TramoLento } from './src/motor/flujo';
 import { conTrafico, loQueFalta, paraLlegar, ritmoPropio, textoTrafico } from './src/motor/trafico';
-import { HAY_TRAFICO_VIVO, TraficoVivo } from './src/ui/traficoVivo';
+import { SIN_VERIFICENTROS, type Verificentro, verificentrosPorCercania } from './src/datos/verificentros';
+import { PanelVerificentros } from './src/ui/verificentros';
 import { CapasMapa } from './src/principal/CapasMapa';
+import { useTraficoCalles } from './src/principal/useTraficoCalles';
 import { styles } from './src/principal/estilos';
 
 export default function App() {
@@ -175,6 +178,9 @@ export default function App() {
   const [permiso, setPermiso] = useState(false);
   const [seleccionado, setSeleccionado] = useState<Semaforo | null>(null);
   const [gasElegida, setGasElegida] = useState<Gasolinera | null>(null);
+  // Verificentros en el mapa: null = no se están viendo; si no, los cercanos y el que tocaste
+  const [verificentros, setVerificentros] = useState<ReturnType<typeof verificentrosPorCercania> | null>(null);
+  const [verificentroElegido, setVerificentroElegido] = useState<Verificentro | null>(null);
   const [manejando, setManejando] = useState(false);
   const [automatico, setAutomatico] = useState(false);
   const [modo, setModo] = useState<Modo | null>(null);
@@ -254,7 +260,8 @@ export default function App() {
   // Navegación
   const [destino, setDestino] = useState<Lugar | null>(null);
   const [opciones, setOpciones] = useState<InfoRuta[]>([]);
-  const [verTrafico, setVerTrafico] = useState(false);
+  const [verTrafico, setVerTrafico] = useState(false); // panel de rutas chico, para ver el tráfico
+  const [altoPanel, setAltoPanel] = useState(0); // px que tapa el panel de rutas
   const [elegida, setElegida] = useState(0);
   const [cargandoRuta, setCargandoRuta] = useState(false);
   const [errorRuta, setErrorRuta] = useState(false);
@@ -404,7 +411,9 @@ export default function App() {
     if (ajustesRef.current.flujo) subirFlujo();
     const enCamino = navegador.current?.ruta;
     if (enCamino) actualizarFlujo(enCamino.linea).then(() => navegador.current?.ruta === enCamino && medirTrafico(enCamino));
-    const tareas = [actualizarRemotos(idsInteres.current)];
+    // Primero los de la ruta; de cada cruce se piden todos sus semáforos, porque se miden juntos
+    const deRuta = semRutaRef.current.map((s) => s.semaforo.id);
+    const tareas = [actualizarRemotos(osm.conSuCruce([...deRuta, ...idsInteres.current]))];
     if (zonaInteres.current) {
       const [s, w, n, e] = zonaInteres.current;
       tareas.push(actualizarParadas(s, w, n, e), actualizarAgregados(s, w, n, e));
@@ -424,11 +433,22 @@ export default function App() {
   const planes = useMemo(() => estimarTodos(todos, Date.now()), [todos, tick]);
   const planesRef = useRef(planes);
   planesRef.current = planes;
-  // Para el mapa: el sentido con mejor confianza de cada semáforo
+  // Lo medido en cada sentido, aunque aún no alcance para saber cuándo cambia
+  const medicion = useMemo(() => medidoPorSentido(todos, Date.now()), [todos]);
+  const medicionRef = useRef(medicion);
+  medicionRef.current = medicion;
+  const cruceDeClave = (k: string) => k.slice(0, k.lastIndexOf(':'));
+  const aprendiendo = useMemo(() => new Set([...medicion.keys()].map(cruceDeClave)), [medicion]);
+  /** Espera promedio en un semáforo de la ruta con lo que se sabe de él. Solo usa refs: también la llama el GPS. */
+  const esperaEn = (s: SemaforoEnRuta) => {
+    const k = claveSentido(s.semaforo.id, s.sector);
+    return esperaPromedio(planesRef.current.get(k), medicionRef.current.get(k));
+  };
+  // Para el mapa: el sentido con mejor confianza de cada cruce
   const mejorPlan = useMemo(() => {
     const m = new Map<string, Plan>();
     for (const [k, p] of planes) {
-      const id = k.split(':')[0];
+      const id = cruceDeClave(k);
       if (!m.has(id) || m.get(id)!.confianza < p.confianza) m.set(id, p);
     }
     return m;
@@ -566,7 +586,7 @@ export default function App() {
     let falta = pr.tiempoRestante;
     let hecho = pr.hecho;
     for (const s of semRutaRef.current) {
-      const w = esperaPromedio(planesRef.current.get(claveSentido(s.semaforo.id, s.sector)));
+      const w = esperaEn(s);
       if (s.a > pr.a) falta += w;
       else hecho += w;
     }
@@ -578,7 +598,7 @@ export default function App() {
   const [lentosNav, setLentosNav] = useState<TramoLento[]>([]);
   const razonRuta = useRef(1);
   const medirTrafico = (ruta: Ruta, sems = semRutaRef.current) => {
-    const espera = sems.reduce((t, s) => t + esperaPromedio(planesRef.current.get(claveSentido(s.semaforo.id, s.sector))), 0);
+    const espera = sems.reduce((t, s) => t + esperaEn(s), 0);
     const ahoraMismo = new Date();
     const est = evaluar(ruta, espera, ahoraMismo);
     const razon = est.total / Math.max(1, conTrafico(ruta.duracion + espera, ahoraMismo, ritmoRef.current));
@@ -591,7 +611,7 @@ export default function App() {
 
   const infoDe = (ruta: Ruta): InfoRuta => {
     const sems = semaforosEnRuta(ruta.linea, osm.enRectangulo);
-    const espera = sems.reduce((t, s) => t + esperaPromedio(planes.get(claveSentido(s.semaforo.id, s.sector))), 0);
+    const espera = sems.reduce((t, s) => t + esperaEn(s), 0);
     // Cruces peligrosos a menos de 25 m de la ruta
     const lats = ruta.linea.puntos.map((p) => p.latitude);
     const lons = ruta.linea.puntos.map((p) => p.longitude);
@@ -663,6 +683,7 @@ export default function App() {
     misLugares.elegir(null);
     setSeleccionado(null);
     setGasElegida(null);
+    setVerificentros(null);
     setDestino(lugar);
     destinoRef.current = lugar;
     setOpciones([]);
@@ -703,10 +724,6 @@ export default function App() {
         } else setElegida(0);
       }
       seguir(false);
-      mapa.current?.fitToCoordinates([origen, lugar, ...rutas[0].linea.puntos.filter((_, i) => i % 10 === 0)], {
-        edgePadding: { top: 140, right: 50, bottom: 360, left: 50 },
-        animated: true,
-      });
     } catch {
       setErrorRuta(true);
     } finally {
@@ -722,10 +739,34 @@ export default function App() {
     anunciosRuta.current.clear();
   };
 
+  // Al ver rutas, se encuadran completas en lo que deja libre el panel (que cambia de alto). Si ya moviste
+  // el mapa con el dedo, se respeta.
+  const traficoPuesto = HAY_TRAFICO && ajustes.trafico;
+  const traficoCalles = useTraficoCalles(region, ajustes.calles && !traficoPuesto); // el de Apple ya trae el suyo
+  const cambioMapa = useRef({ trafico: traficoPuesto, t: 0 });
+  const encuadre = useRef<{ opciones: InfoRuta[]; t: number } | null>(null);
+  useEffect(() => {
+    if (cambioMapa.current.trafico !== traficoPuesto) cambioMapa.current = { trafico: traficoPuesto, t: Date.now() };
+    if (!destino || navegando || !opciones.length || !altoPanel) return;
+    if (encuadre.current?.opciones !== opciones) encuadre.current = { opciones, t: Date.now() };
+    if (ultimoGesto.current > encuadre.current.t) return;
+    // Al encender o apagar el tráfico el mapa se vuelve a montar: se le da un momento
+    const id = setTimeout(
+      () =>
+        mapa.current?.fitToCoordinates(
+          [...opciones.flatMap((o) => o.ruta.linea.puntos.filter((_, i) => i % 10 === 0)), ...escalas, destino],
+          { edgePadding: margenesRuta(altoPanel), animated: true },
+        ),
+      Math.max(0, cambioMapa.current.t + 500 - Date.now()),
+    );
+    return () => clearTimeout(id);
+  }, [opciones, altoPanel, destino, navegando, traficoPuesto]);
+
   const iniciarNavegacion = async () => {
     const info = opciones[elegida];
     if (!info) return;
     activarRuta(info.ruta);
+    setVerTrafico(false);
     setEligiendoParada(false);
     setOpciones([]);
     setNavegando(true);
@@ -840,10 +881,6 @@ export default function App() {
       setErrorRuta(false);
       setOpciones([infoDe(ruta)]);
       setElegida(0);
-      mapa.current?.fitToCoordinates([origen, ...xs, dest, ...ruta.linea.puntos.filter((_, i) => i % 10 === 0)], {
-        edgePadding: { top: 140, right: 50, bottom: 380, left: 50 },
-        animated: true,
-      });
     } catch {
       setAviso('No se pudo calcular la ruta con esa parada. Revisa tu conexión.');
     } finally {
@@ -1323,7 +1360,7 @@ export default function App() {
         })
     : [];
   const esperaRestante = progreso
-    ? semRuta.filter((s) => s.a > progreso.a).reduce((t, s) => t + esperaPromedio(planDe(s)), 0)
+    ? semRuta.filter((s) => s.a > progreso.a).reduce((t, s) => t + esperaEn(s), 0)
     : 0;
 
   const planProximo =
@@ -1355,7 +1392,7 @@ export default function App() {
   const consejo =
     rondas != null ? textoRondas(rondas) : corredor ? textoCorredor(corredor) : onda ? textoConsejo(onda) : null;
   const fallaProxima: PosibleFalla | undefined =
-    manejando && idProximo && distProximo != null && distProximo < 400 ? fallas.get(idProximo) : undefined;
+    manejando && idProximo && distProximo != null && distProximo < 400 ? fallas.get(cruceDe(idProximo)) : undefined;
   const alertaCamara = camara ? `📷 Fotocívica en ${metrosRedondos(camara.distancia)} m` : null;
   const alertaPeligro = peligro
     ? peligro.distancia < 25
@@ -1726,7 +1763,7 @@ export default function App() {
     manejando,
     region,
     detectados,
-    mejorPlan,
+    aprendiendo,
     ahora,
     versionPrecios,
     agenda,
@@ -1760,6 +1797,39 @@ export default function App() {
       setViajesHechos([]);
     }
   };
+
+  // ---------- Verificentros en el mapa ----------
+  const verVerificentros = async () => {
+    setVerAjustes(false);
+    soltarSeleccion();
+    let p: { latitude: number; longitude: number };
+    try {
+      p = await ubicacionActual();
+    } catch {
+      p = ubicacionAprox ?? region;
+    }
+    const cercanos = verificentrosPorCercania(p);
+    setVerificentroElegido(null);
+    setVerificentros(cercanos);
+    mapa.current?.fitToCoordinates([p, ...cercanos.slice(0, 3).map((c) => c.lugar)], {
+      edgePadding: { top: 170, right: 60, left: 60, bottom: 380 },
+      animated: true,
+    });
+  };
+  const elegirVerificentro = (v: Verificentro | null) => {
+    setSeleccionado(null);
+    setGasElegida(null);
+    misLugares.elegir(null);
+    setVerificentroElegido(v);
+    if (v) mapa.current?.animateCamera({ center: { latitude: v.latitude, longitude: v.longitude } }, { duration: 400 });
+  };
+  const verificentrosVisibles = useMemo(
+    () =>
+      verificentros && !destino && !manejando
+        ? verificentros.map((c) => c.lugar).filter((v) => v.id === verificentroElegido?.id || enRegion(region, v)).slice(0, 60)
+        : SIN_VERIFICENTROS,
+    [verificentros, verificentroElegido, region, destino, manejando],
+  );
 
   // ---------- Agregar un semáforo que falta (nunca mientras se maneja) ----------
   const empezarAgregar = async () => {
@@ -1808,6 +1878,7 @@ export default function App() {
     setResumen(null);
     setSeleccionado(null);
     setGasElegida(null);
+    setVerificentros(null);
     setAgregando(false);
     misLugares.elegir(null);
   };
@@ -1884,6 +1955,7 @@ export default function App() {
   }, [permiso, mapaListo]);
 
   const bloqueado = manejando && velocidad > V_BLOQUEO;
+  const viendoTrafico = traficoPuesto && verTrafico && !bloqueado && !eligiendoParada;
   // Manejando o viendo rutas: mapa sin negocios ni edificios, para que resalten calles y ruta
   const enfoque = manejando || navegando || opciones.length > 0;
   const tema = noche ? NOCHE : OSCURO;
@@ -1896,7 +1968,9 @@ export default function App() {
       <View style={styles.container}>
         <Mapa
           ref={mapa}
-          initialRegion={CDMX}
+          initialRegion={region}
+          trafico={traficoPuesto}
+          margenAbajo={destino && !navegando ? altoPanel : 0}
           noche={noche}
           enfoque={enfoque}
           tresD={ajustes.vista3d}
@@ -1911,6 +1985,7 @@ export default function App() {
             if (misLugares.ubicando) return verDeCerca(c, 350);
             setSeleccionado(null);
             setGasElegida(null);
+            setVerificentroElegido(null);
             misLugares.elegir(null);
           }}
           onLongPress={(c) =>
@@ -1940,6 +2015,7 @@ export default function App() {
             planDe={planDe}
             ahora={ahora}
             mejorPlan={mejorPlan}
+            aprendiendo={aprendiendo}
             proximo={proximo}
             fallas={fallas}
             region={region}
@@ -1952,6 +2028,10 @@ export default function App() {
             llegada={llegada}
             lugares={misLugares.edicion ? misLugares.lugares.filter((l) => l.id !== misLugares.edicion!.lugar.id) : misLugares.lugares}
             paradas={escalas}
+            verificentros={verificentrosVisibles}
+            verificentroElegido={verificentroElegido}
+            onVerificentro={elegirVerificentro}
+            trafico={traficoCalles}
             onLugar={
               manejando || destino || agregando || misLugares.edicion
                 ? undefined
@@ -2017,6 +2097,24 @@ export default function App() {
             <View style={[styles.botonAgregarMas, { backgroundColor: tema.acento }]}>
               <Icono nombre="mas" tam={10} color="#fff" grosor={3.5} />
             </View>
+          </Pressable>
+        )}
+
+        {HAY_TRAFICO && !buscando && !bloqueado && !misLugares.edicion && !agregando && (navegando || (!destino && permiso)) && (
+          <Pressable
+            style={[
+              styles.botonUbicar,
+              navegando || manejando ? styles.botonTraficoManejo : styles.botonTrafico,
+              { backgroundColor: traficoPuesto ? tema.acento : tema.fondo },
+              elevacion(tema, 6),
+            ]}
+            onPress={() => {
+              cambiarAjuste({ trafico: !traficoPuesto });
+              setAviso(traficoPuesto ? 'Tráfico en vivo apagado' : '🚗 Tráfico en vivo: ámbar es lento y rojo, muy lento');
+            }}
+            accessibilityLabel={traficoPuesto ? 'Quitar el tráfico en vivo' : 'Ver el tráfico en vivo'}
+          >
+            <Icono nombre="trafico" tam={21} color={traficoPuesto ? '#fff' : tema.textoSec} />
           </Pressable>
         )}
 
@@ -2103,7 +2201,21 @@ export default function App() {
             }}
             onQuitarParada={(i) => cambiarEscalas(escalas.filter((_, j) => j !== i))}
             onGuardarLugar={manejando || lugarEn(misLugares.lugares, destino) ? undefined : guardarDestino}
-            onTrafico={HAY_TRAFICO_VIVO && !bloqueado ? () => setVerTrafico(true) : undefined}
+            onTrafico={
+              HAY_TRAFICO && !bloqueado
+                ? () => {
+                    if (!traficoPuesto) cambiarAjuste({ trafico: true });
+                    setVerTrafico(true);
+                  }
+                : undefined
+            }
+            viendoTrafico={viendoTrafico}
+            onVerRutas={() => setVerTrafico(false)}
+            onQuitarTrafico={() => {
+              cambiarAjuste({ trafico: false });
+              setVerTrafico(false);
+            }}
+            onAlto={setAltoPanel}
           />
         ) : manejando ? (
           <PanelManejo
@@ -2153,12 +2265,21 @@ export default function App() {
               })
             }
           />
+        ) : verificentros && !seleccionado ? (
+          <PanelVerificentros
+            cercanos={verificentros}
+            elegido={verificentroElegido}
+            onElegir={elegirVerificentro}
+            onIr={(v) => elegirDestino({ nombre: v.nombre, detalle: v.direccion, latitude: v.latitude, longitude: v.longitude })}
+            onCerrar={() => setVerificentros(null)}
+          />
         ) : seleccionado ? (
           <PanelSemaforo
             semaforo={seleccionado}
             planes={planes}
+            medicion={medicion}
             ahora={ahora}
-            falla={fallas.get(seleccionado.id)}
+            falla={fallas.get(cruceDe(seleccionado.id))}
             onCerrar={() => setSeleccionado(null)}
           />
         ) : (
@@ -2189,6 +2310,7 @@ export default function App() {
             semaforos: osm.totalBase,
             descubiertos: detectados.length,
             conTiempos: mejorPlan.size,
+            aprendiendo: [...aprendiendo].filter((id) => !mejorPlan.has(id)).length,
             propias: eventos.length + paradas.length,
             deOtros: servidorConfigurado ? todos.length - eventos.length : null,
           }}
@@ -2199,7 +2321,7 @@ export default function App() {
               .then(setMantenimiento)
               .catch(() => undefined);
           }}
-          cerca={ubicacionAprox}
+          onVerificentros={verVerificentros}
           onBorrarRecientes={() => {
             borrarRecientes();
             setAviso('Se borraron tus búsquedas recientes');
@@ -2216,13 +2338,6 @@ export default function App() {
           onEliminar={misLugares.eliminar}
           onCancelar={misLugares.cancelar}
         />
-        {verTrafico && !bloqueado && destino && opciones[elegida] && (
-          <TraficoVivo
-            puntos={opciones[elegida].ruta.linea.puntos}
-            nombre={destino.nombre}
-            onCerrar={() => setVerTrafico(false)}
-          />
-        )}
         <AvisoChoque
           desde={choque}
           posicion={ultimaPos.current?.p ?? posicion}

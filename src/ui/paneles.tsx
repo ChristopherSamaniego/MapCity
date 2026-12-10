@@ -17,11 +17,12 @@ import {
   preciosActualizados,
   PRECIO_REGULAR,
 } from '../datos/servicios';
-import { claveSentido, estadoActual } from '../motor/estimador';
+import { claveSentido, estadoActual, Medido } from '../motor/estimador';
 import type { TarjetaCircula } from '../motor/hoyNoCircula';
 import { PosibleFalla } from '../motor/fallas';
 import { Estado, Plan, Sector, Semaforo } from '../motor/tipos';
 import { esperaPromedio } from '../nav/semaforosEnRuta';
+import { APRENDIENDO } from '../principal/constantes';
 import { Icono, NombreIcono, avisoPrincipal, iconoDeEmoji } from './iconos';
 import { Alerta, Limite, Semaforito, TarjetaSemaforo, estilosPanel } from './navegacion';
 import { FASES, LETRA, Tema, useEstilos, useTema } from './tema';
@@ -498,7 +499,7 @@ export function PanelResumen({
       )}
       <Text style={e.detalle}>
         {resumen.mediciones > 0
-          ? `Aportaste ${resumen.mediciones} mediciones: con ellas MapCity calcula los tiempos para todos.`
+          ? `Aportaste ${resumen.mediciones} mediciones: esos semáforos ya salen en azul o con sus tiempos en el mapa.`
           : 'Mientras más manejes con MapCity, más semáforos tendrán tiempos.'}
       </Text>
       <Pressable style={({ pressed }) => [e.fila, e.tarjeta, pressed && { opacity: 0.7 }]} onPress={onAgregar}>
@@ -574,12 +575,14 @@ function Cifra({ valor, unidad }: { valor: string; unidad: string }) {
 export function PanelSemaforo({
   semaforo,
   planes,
+  medicion,
   ahora,
   falla,
   onCerrar,
 }: {
   semaforo: Semaforo;
   planes: Map<string, Plan>;
+  medicion: Map<string, Medido>;
   ahora: number;
   falla?: PosibleFalla;
   onCerrar: () => void;
@@ -589,7 +592,9 @@ export function PanelSemaforo({
   const sentidos = SECTORES.map((s) => ({
     s,
     plan: planes.get(claveSentido(semaforo.id, s)),
-  })).filter((x): x is { s: Sector; plan: Plan } => !!x.plan);
+    medido: medicion.get(claveSentido(semaforo.id, s)),
+  })).filter((x) => x.plan || x.medido);
+  const falta = sentidos.some((x) => !x.plan);
   const pel = peligroCerca(semaforo, 60);
   return (
     <View style={e.panel}>
@@ -611,7 +616,17 @@ export function PanelSemaforo({
       {!sentidos.length ? (
         <Text style={e.detalle}>Aún no hay mediciones. Se llena solo cuando la gente pasa manejando.</Text>
       ) : (
-        sentidos.map(({ s, plan }) => {
+        sentidos.map(({ s, plan, medido }) => {
+          if (!plan)
+            return (
+              <View key={s} style={[e.fila, e.tarjeta]}>
+                <View style={[e.aprendiendo, { backgroundColor: APRENDIENDO }]} />
+                <View style={{ flex: 1 }}>
+                  <Text style={e.etiqueta}>{NOMBRE_SECTOR[s]} · Aprendiendo</Text>
+                  <Text style={e.nota}>{medido && textoMedido(medido)}</Text>
+                </View>
+              </View>
+            );
           const est = estadoActual(plan, ahora);
           return (
             <View key={s} style={[e.fila, e.tarjeta]}>
@@ -632,9 +647,25 @@ export function PanelSemaforo({
           );
         })
       )}
+      {falta && (
+        <Text style={e.nota}>
+          Aún faltan mediciones a esta hora para saber cuándo cambia. Mientras, lo medido ya se usa para calcular a qué
+          hora llegas.
+        </Text>
+      )}
     </View>
   );
 }
+
+const cuantos = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
+const textoMedido = (m: Medido) =>
+  [
+    m.paradas ? cuantos(m.paradas, 'parada en rojo', 'paradas en rojo') : '',
+    m.pases ? cuantos(m.pases, 'pase sin detenerse', 'pases sin detenerse') : '',
+    m.paradas ? `espera promedio ${Math.round(m.espera)} s` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
 const estilos = (t: Tema) => ({
   panel: estilosPanel(t),
@@ -678,6 +709,7 @@ const estilos = (t: Tema) => ({
     alignItems: 'center' as const,
     justifyContent: 'center' as const,
   },
+  aprendiendo: { width: 14, height: 14, borderRadius: 7, marginHorizontal: 6 },
   signoTexto: { color: '#fff', fontFamily: LETRA.negra, fontSize: 15 },
   signoBarra: { width: 12, height: 3, borderRadius: 1.5, backgroundColor: '#fff' },
   estadoTitulo: { fontWeight: '700' as const, fontSize: 15 },

@@ -1,9 +1,10 @@
 import { useMemo } from 'react';
 import { Text, View } from 'react-native';
-import { CapaPuntos, Circulos, Linea, Lineas, Marcador, type Region } from '../mapa';
+import { CapaPuntos, Circulos, HAY_TRAFICO, Linea, Lineas, Marcador, type Region } from '../mapa';
 import { CocheEnMapa } from '../mapa/suave';
-import { estadoActual } from '../motor/estimador';
+import { cruceDe, estadoActual } from '../motor/estimador';
 import type { Objetivo } from '../motor/detector';
+import type { CallePintada } from '../motor/calles';
 import { puntosDeTramo, type TramoLento } from '../motor/flujo';
 import type { PosibleFalla } from '../motor/fallas';
 import type { Plan, Semaforo } from '../motor/tipos';
@@ -11,6 +12,7 @@ import { nombreDias } from '../datos/camino';
 import { BARATO, COLOR_MARCA, type Gasolinera, type Llegada } from '../datos/servicios';
 import { textoPeligro } from '../datos/peligro';
 import { textoZonaRobo } from '../datos/robos';
+import type { Verificentro } from '../datos/verificentros';
 import { iconoMovilizacion, textoMovilizacion } from '../datos/movilizaciones';
 import type { Estacionado } from '../datos/estacionado';
 import { lugarEn, type LugarGuardado } from '../datos/lugaresGuardados';
@@ -24,7 +26,7 @@ import { MarcadorLugar } from '../ui/lugares';
 import { MarcadorIcono } from '../ui/marcadorIcono';
 import type { InfoRuta } from '../ui/navegacion';
 import { FASES, ROSA, SIN_DATOS } from '../ui/tema';
-import { CON_DATOS, MORADO, RUTA, RUTA_BORDE } from './constantes';
+import { APRENDIENDO, CON_DATOS, MORADO, RUTA, RUTA_BORDE, RUTA_CLARA } from './constantes';
 import type { CapasVisibles } from './capasVisibles';
 import { styles } from './estilos';
 
@@ -47,7 +49,8 @@ interface Props {
   ajustes: Ajustes;
   planDe: (s: SemaforoEnRuta) => Plan | undefined;
   ahora: number;
-  mejorPlan: Map<string, Plan>;
+  mejorPlan: Map<string, Plan>; // por cruce (cruceDe)
+  aprendiendo: Set<string>; // cruces con mediciones
   proximo: Objetivo | null;
   fallas: Map<string, PosibleFalla>;
   region: Region;
@@ -62,6 +65,10 @@ interface Props {
   lugares: LugarGuardado[];
   paradas: Lugar[]; // paradas de la ruta
   onLugar?: (l: LugarGuardado) => void; // sin esto, al tocarlo solo dice su nombre
+  verificentros: Verificentro[]; // los que se están viendo en el mapa
+  verificentroElegido: Verificentro | null;
+  onVerificentro: (v: Verificentro) => void;
+  trafico: CallePintada[]; // calles con tráfico medido
 }
 
 /** Todo lo que se dibuja sobre el mapa: zonas, rutas, tianguis, tu coche, semáforos y marcadores. */
@@ -83,6 +90,7 @@ export function CapasMapa({
   planDe,
   ahora,
   mejorPlan,
+  aprendiendo,
   proximo,
   fallas,
   region,
@@ -97,6 +105,10 @@ export function CapasMapa({
   lugares,
   paradas,
   onLugar,
+  verificentros,
+  verificentroElegido,
+  onVerificentro,
+  trafico,
 }: Props) {
   const {
     lista,
@@ -115,6 +127,8 @@ export function CapasMapa({
     verEstacionamientos,
   } = capas;
   const combustible = ajustes.combustible;
+  // Con el tráfico en vivo la ruta va translúcida: los colores del tráfico se tienen que ver debajo
+  const conTrafico = HAY_TRAFICO && ajustes.trafico;
   const lineaTrafico = navegando ? lineaNavegando : (opciones[elegida]?.ruta.linea ?? null);
   const lentos = navegando ? lentosNav : (opciones[elegida]?.lentos ?? NADA);
   const desde = navegando ? Math.floor((progreso?.a ?? 0) / 20) * 20 : 0;
@@ -150,6 +164,8 @@ export function CapasMapa({
         borde="rgba(96,140,196,0.6)"
       />
     )}
+    {/* Tráfico que midieron los teléfonos, en todas las calles (debajo de la ruta) */}
+    {trafico.length > 0 && <Lineas id="calles" lineas={trafico} porZoom extremos="butt" />}
     {/* Cruce peligroso: se pintan las calles que entran al cruce (no un círculo) */}
     {verCierres && crucesVisibles.length > 0 && (
       <Lineas
@@ -175,9 +191,11 @@ export function CapasMapa({
             key={`op-${i}-${i === elegida}`}
             id={`op-${i}-${i === elegida ? 'e' : 'n'}`}
             puntos={o.ruta.linea.puntos}
-            color={i === elegida ? RUTA : noche ? '#4a454d' : '#6e6873'}
-            ancho={i === elegida ? 7 : 5}
-            borde={i === elegida ? { color: RUTA_BORDE, ancho: 11 } : undefined}
+            color={
+              i === elegida ? (conTrafico ? RUTA_CLARA : RUTA) : conTrafico ? 'rgba(190,182,192,0.4)' : noche ? '#4a454d' : '#6e6873'
+            }
+            ancho={i === elegida ? 7 : conTrafico ? 4 : 5}
+            borde={i === elegida && !conTrafico ? { color: RUTA_BORDE, ancho: 11 } : undefined}
             ranura="ruta"
             onPress={() => setElegida(i)}
           />
@@ -186,15 +204,15 @@ export function CapasMapa({
       <Linea
         id="ruta-navegando"
         puntos={restoDesde(lineaNavegando, progreso.a)}
-        color={RUTA}
+        color={conTrafico ? RUTA_CLARA : RUTA}
         ancho={9}
-        borde={{ color: RUTA_BORDE, ancho: 14 }}
+        borde={conTrafico ? undefined : { color: RUTA_BORDE, ancho: 14 }}
         ranura="ruta"
       />
     )}
 
     {/* Donde se midió tráfico, la ruta se pinta de ámbar (lento) o rojo (muy lento) */}
-    {tramosLentos.length > 0 && <Lineas id="trafico" ranura="encima" extremos="butt" lineas={tramosLentos} />}
+    {tramosLentos.length > 0 && !conTrafico && <Lineas id="trafico" ranura="encima" extremos="butt" lineas={tramosLentos} />}
 
     {/* Calle que ocupa cada tianguis puesto: franja ancha + cinta roja/blanca (como barricada).
         Va encima de la ruta para que se note si tu camino pasa por ahí. Si la calle se dedujo solo por
@@ -267,7 +285,7 @@ export function CapasMapa({
             id: s.semaforo.id,
             latitude: s.semaforo.latitude,
             longitude: s.semaforo.longitude,
-            color: fase ? FASES[fase] : SIN_DATOS,
+            color: fase ? FASES[fase] : aprendiendo.has(cruceDe(s.semaforo.id)) ? APRENDIENDO : SIN_DATOS,
             radio: 8,
             bordeAncho: 3,
           };
@@ -290,23 +308,24 @@ export function CapasMapa({
               texto: String(m.total),
             };
           const s = m.semaforo;
-          const plan = mejorPlan.get(s.id);
+          const cruce = cruceDe(s.id);
+          const plan = mejorPlan.get(cruce);
           const fase = plan && ahora < plan.validoHasta ? estadoActual(plan, ahora).fase : null;
           const esProximo = proximo?.semaforo.id === s.id;
           return {
             id: s.id,
             latitude: s.latitude,
             longitude: s.longitude,
-            color: fase ? FASES[fase] : plan ? CON_DATOS : SIN_DATOS,
+            color: fase ? FASES[fase] : plan ? CON_DATOS : aprendiendo.has(cruce) ? APRENDIENDO : SIN_DATOS,
             radio: esProximo ? 11 : s.tipo === 'peatonal' ? 5 : 6.5,
-            borde: fallas.has(s.id)
+            borde: fallas.has(cruce)
               ? FASES.amarillo
               : s.tipo === 'detectado'
                 ? MORADO
                 : esProximo
                   ? '#111111'
                   : '#ffffff',
-            bordeAncho: fallas.has(s.id) || s.tipo === 'detectado' ? 3 : 2,
+            bordeAncho: fallas.has(cruce) || s.tipo === 'detectado' ? 3 : 2,
           };
         })}
         onPress={(id) => {
@@ -477,6 +496,16 @@ export function CapasMapa({
           </View>
         </Marcador>
       ))}
+    {verificentros.map((v) => (
+      <MarcadorIcono
+        key={`${v.id}-${verificentroElegido?.id === v.id}`}
+        coordinate={v}
+        onPress={() => onVerificentro(v)}
+        icono="verificado"
+        color={verificentroElegido?.id === v.id ? ROSA : v.edomex ? '#7fb2e6' : '#8fd3ae'}
+        etiqueta={verificentroElegido?.id === v.id ? v.nombre : undefined}
+      />
+    ))}
     {camarasVisibles.map((c) => (
       <MarcadorIcono
         key={c.id}

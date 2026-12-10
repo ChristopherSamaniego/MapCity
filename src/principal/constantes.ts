@@ -1,3 +1,4 @@
+import { Dimensions } from 'react-native';
 import type { Camara, Region } from '../mapa';
 import { distancia } from '../motor/geo';
 import { ROSA } from '../ui/tema';
@@ -5,9 +6,11 @@ import { ROSA } from '../ui/tema';
 // Constantes y funciones puras de la pantalla principal (antes al inicio de App.tsx).
 
 export const CON_DATOS = ROSA;
+export const APRENDIENDO = '#5b93e6'; // semáforo con mediciones, pero todavía sin tiempos
 export const MORADO = '#a68fd8'; // marchas, eventos y semáforos descubiertos por la app
 export const RUTA = '#dc5f95'; // rosa de la ruta, un poco más claro que el acento para destacar sobre el grafito
 export const RUTA_BORDE = '#5e1f3c';
+export const RUTA_CLARA = 'rgba(232,110,165,0.55)'; // sobre el tráfico en vivo, para que se vea debajo
 export const CDMX: Region = { latitude: 19.4326, longitude: -99.1332, latitudeDelta: 0.05, longitudeDelta: 0.05 };
 export const V_BLOQUEO = 2.5; // m/s (~9 km/h): por encima se bloquea la pantalla
 export const SEG_ATENTO = 3; // en los últimos segundos del rojo se oculta el número (como hace Audi)
@@ -47,6 +50,13 @@ export const VOLVER_A_SEGUIR = 20000; // ms sin tocar el mapa para que la cámar
 export const difAngulo = (a: number, b: number) => ((b - a + 540) % 360) - 180;
 export const suavizarAngulo = (prev: number | null, nuevo: number, k: number) =>
   prev == null ? nuevo : (prev + difAngulo(prev, nuevo) * k + 360) % 360;
+
+/** Márgenes para que la ruta completa quede arriba del panel, en cualquier tamaño de pantalla. */
+export function margenesRuta(altoPanel: number) {
+  const alto = Dimensions.get('window').height;
+  const top = 110;
+  return { top, right: 45, left: 45, bottom: Math.min(altoPanel + 30, alto - top - 120) };
+}
 
 /** Distancia para avisos: de 50 en 50 lejos, de 10 en 10 al acercarse (para que se vea bajar). */
 export const metrosRedondos = (d: number) => String(d < 200 ? Math.max(10, Math.round(d / 10) * 10) : Math.round(d / 50) * 50);

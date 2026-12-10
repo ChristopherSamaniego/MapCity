@@ -13,12 +13,37 @@ import { factorHora } from './trafico';
 
 export const CUADRO = 0.0015; // grados (~160 m); el servidor usa el mismo
 export const octante = (grados: number) => Math.round(grados / 45) % 8; // 0 = norte, 2 = oriente...
-const cuadroDe = (p: Punto): [number, number] => [Math.floor(p.latitude / CUADRO), Math.floor(p.longitude / CUADRO)];
+export const cuadroDe = (p: Punto): [number, number] => [Math.floor(p.latitude / CUADRO), Math.floor(p.longitude / CUADRO)];
+
+// En un cuadro caben varias calles paralelas. Para no confundirlas se anota también por qué carril lo
+// cruzas: a cuántos metros del centro del cuadro pasa la recta por la que vas, y de qué lado. En una calle
+// recta eso vale lo mismo en cualquier punto del cuadro, así que no depende de dónde se mida.
+export const CARRIL = 25; // m
+const CARRILES = 4; // a cada lado del centro
+/** Metros (a la derecha, +; a la izquierda, -) del centro del cuadro a la recta que pasa por `p` con ese rumbo. */
+export function ladoDe(i: number, j: number, p: Punto, grados: number): number {
+  const lat = (i + 0.5) * CUADRO;
+  const norte = (p.latitude - lat) * 111320;
+  const oriente = (p.longitude - (j + 0.5) * CUADRO) * 111320 * Math.cos((lat * Math.PI) / 180);
+  const g = (grados * Math.PI) / 180;
+  return oriente * Math.cos(g) - norte * Math.sin(g);
+}
+/** Dirección y carril en un solo número (8 a 79): es lo que se guarda como `dir`. */
+export const codigo = (oct: number, carril: number) => 8 + oct + 8 * (Math.max(-CARRILES, Math.min(CARRILES, carril)) + CARRILES);
+export const codigoEn = (i: number, j: number, p: Punto, grados: number) =>
+  codigo(octante(grados), Math.round(ladoDe(i, j, p, grados) / CARRIL));
+export const leerCodigo = (dir: number) => ({ oct: dir % 8, carril: Math.floor(dir / 8) - 1 - CARRILES });
+/** Los códigos que pueden ser la misma calle, del más al menos probable: el límite entre dos direcciones o carriles. */
+export function codigosCerca(dir: number): number[] {
+  const { oct, carril } = leerCodigo(dir);
+  const octs = [oct, (oct + 1) % 8, (oct + 7) % 8];
+  return [carril, carril + 1, carril - 1].flatMap((c) => (Math.abs(c) <= CARRILES ? octs.map((o) => codigo(o, c)) : []));
+}
 
 export interface DatoFlujo {
   i: number; // cuadro
   j: number;
-  dir: number; // octante
+  dir: number; // dirección y carril (ver `codigo`)
   t: number; // ms, redondeado a 5 min
   vel: number; // m/s, contando lo que estuviste detenido
 }
@@ -92,10 +117,11 @@ export class MedidorFlujo {
     // Solo cuadros cruzados de lado a lado (no una esquina ni una vuelta) y en coche
     if (recto < 60 || c.metros > recto * 1.4 || seg < 3 || seg > 400) return null;
     if (fin.t - this.ultimoRapido > VIGENCIA_COCHE) return null;
+    const [i, j] = c.cuadro;
     return {
-      i: c.cuadro[0],
-      j: c.cuadro[1],
-      dir: octante(rumbo(c.ini, fin)),
+      i,
+      j,
+      dir: codigoEn(i, j, c.ini, rumbo(c.ini, fin)),
       t: Math.floor(fin.t / REDONDEO) * REDONDEO,
       vel: Math.round((recto / seg) * 10) / 10,
     };
@@ -134,8 +160,9 @@ export function piezasDe(linea: Linea): Pieza[] {
   ps = [];
   for (let a0 = 0; a0 < linea.total; a0 += LARGO) {
     const a1 = Math.min(linea.total, a0 + LARGO);
-    const [i, j] = cuadroDe(puntoEn(linea, (a0 + a1) / 2));
-    ps.push({ a0, a1, i, j, dir: octante(rumboEn(linea, (a0 + a1) / 2)) });
+    const p = puntoEn(linea, (a0 + a1) / 2);
+    const [i, j] = cuadroDe(p);
+    ps.push({ a0, a1, i, j, dir: codigoEn(i, j, p, rumboEn(linea, (a0 + a1) / 2)) });
   }
   cachePiezas.set(linea, ps);
   return ps;

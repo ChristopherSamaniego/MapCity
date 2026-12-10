@@ -2,11 +2,11 @@
 // puntos. Los semáforos van en una capa nativa (no una vista por semáforo): así caben cientos sin
 // trabar el teléfono.
 
-import { GeoJSONSource, Layer, Marker } from '@maplibre/maplibre-react-native';
+import { GeoJSONSource, Layer, type LineLayerSpecification, Marker } from '@maplibre/maplibre-react-native';
 import { type ReactElement, useMemo } from 'react';
 import { View } from 'react-native';
 import { useMapa, useVistaMapa } from '../contexto';
-import type { Coord, PuntoCapa } from '../tipos';
+import type { Coord, LineasProps, PuntoCapa } from '../tipos';
 import { RANURA, type Ranura } from './estilo';
 
 const lngLat = (c: Coord): [number, number] => [c.longitude, c.latitude];
@@ -123,26 +123,35 @@ export function Linea({
   );
 }
 
+type AnchoLinea = NonNullable<NonNullable<LineLayerSpecification['paint']>['line-width']>;
+/** Crece con el zoom igual que las calles del mapa (ver estilo.ts); el valor es el de muy cerca. */
+const conZoom = (dato: 'ancho' | 'desfase'): AnchoLinea => [
+  'interpolate',
+  ['exponential', 1.6],
+  ['zoom'],
+  11,
+  ['*', ['get', dato], 0.12],
+  14,
+  ['*', ['get', dato], 0.28],
+  18,
+  ['get', dato],
+];
+
 /** Muchas líneas en una sola capa (calles de cruces peligrosos, tianguis...), cada una con su color y ancho. */
 export function Lineas({
   id,
   lineas,
+  porZoom,
   punteada,
   extremos = 'round',
   ranura = 'bajo',
-}: {
-  id: string;
-  lineas: { puntos: Coord[]; color: string; ancho: number }[];
-  punteada?: number[];
-  extremos?: 'round' | 'butt';
-  ranura?: Ranura;
-}) {
+}: LineasProps) {
   const data = useMemo<GeoJSON.FeatureCollection>(
     () => ({
       type: 'FeatureCollection',
       features: lineas
         .filter((l) => l.puntos.length > 1)
-        .map((l) => ({ type: 'Feature', geometry: linea(l.puntos), properties: { color: l.color, ancho: l.ancho } })),
+        .map((l) => ({ type: 'Feature', geometry: linea(l.puntos), properties: { color: l.color, ancho: l.ancho, desfase: l.desfase ?? 0 } })),
     }),
     [lineas],
   );
@@ -155,7 +164,8 @@ export function Lineas({
         layout={{ 'line-cap': extremos, 'line-join': 'round' }}
         paint={{
           'line-color': ['get', 'color'],
-          'line-width': ['get', 'ancho'],
+          'line-width': porZoom ? conZoom('ancho') : ['get', 'ancho'],
+          ...(porZoom ? { 'line-offset': conZoom('desfase') } : {}),
           ...(punteada ? { 'line-dasharray': punteada } : {}),
         }}
       />

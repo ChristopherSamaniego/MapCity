@@ -53,6 +53,8 @@ export const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   botonAgregar: { top: 168 },
+  botonTrafico: { top: 220 },
+  botonTraficoManejo: { top: 256 },
   recentrar: {
     position: 'absolute',
     top: 200,

@@ -56,8 +56,9 @@ export function PantallaBienvenida({ visible, onContinuar }: { visible: boolean;
             </View>
           ))}
           <Text style={e.nota}>
-            Te pediremos tu ubicación para el mapa y para medir mientras usas la app. Puedes cambiarlo cuando quieras en los
-            ajustes del teléfono.
+            MapCity usa tu ubicación para guiarte y para medir semáforos y tráfico, también cuando la app está cerrada o no
+            la estás usando, pero solo mientras esté activo el modo manejo. Puedes cambiarlo cuando quieras en los ajustes
+            del teléfono. El aviso de privacidad completo está en Ajustes.
           </Text>
         </ScrollView>
         <Pressable style={({ pressed }) => [e.boton, pressed && { opacity: 0.8 }]} onPress={onContinuar}>

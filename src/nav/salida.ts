@@ -3,7 +3,7 @@
 // Si el plan es confiable se usa la fase exacta a la que llegarías; si no, la espera promedio.
 // OJO: OSRM no conoce el tráfico; aquí solo cambia el tiempo en semáforos.
 
-import { claveSentido, estadoActual, estimarTodos } from '../motor/estimador';
+import { claveSentido, cruceDe, estadoActual, estimarTodos } from '../motor/estimador';
 import { Evento, Plan } from '../motor/tipos';
 import { Ruta } from './servicios';
 import { esperaPromedio, SemaforoEnRuta } from './semaforosEnRuta';
@@ -44,8 +44,8 @@ export interface Sugerencia {
 
 /** Hora de salida (próxima hora) con menos tiempo en semáforos, o null si no hay datos suficientes. */
 export function mejorSalida(ruta: Ruta, sems: SemaforoEnRuta[], eventos: Evento[], ahora = Date.now()): Sugerencia | null {
-  const ids = new Set(sems.map((s) => s.semaforo.id));
-  const propios = eventos.filter((e) => ids.has(e.semaforoId));
+  const ids = new Set(sems.map((s) => cruceDe(s.semaforo.id)));
+  const propios = eventos.filter((e) => ids.has(cruceDe(e.semaforoId)));
   if (propios.length < 10) return null;
   const opciones = DESFASES.map((m) => {
     const salida = ahora + m * 60e3;

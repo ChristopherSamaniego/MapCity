@@ -14,8 +14,8 @@ const PHOTON_PROPIO = process.env.EXPO_PUBLIC_PHOTON_URL;
 export const OSRM_BASE = OSRM_PROPIO ? sinDiagonal(OSRM_PROPIO) : 'https://router.project-osrm.org';
 export const PHOTON_BASE = PHOTON_PROPIO ? sinDiagonal(PHOTON_PROPIO) : 'https://photon.komoot.io';
 
-/** Rutas en coche: `${OSRM}lon,lat;lon,lat?...` */
-export const OSRM = `${OSRM_BASE}/route/v1/driving/`;
+/** Servidores de rutas, en orden: si uno no contesta se usa el siguiente (ver respaldo.ts). */
+export const OSRM_BASES = [OSRM_BASE, 'https://routing.openstreetmap.de/routed-car'] as const;
 /** Búsqueda de lugares: `${PHOTON}?q=...` */
 export const PHOTON = `${PHOTON_BASE}/api/`;
 

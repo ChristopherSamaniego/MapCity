@@ -12,6 +12,7 @@
 import datos from './semaforos-zmvm.json';
 import datosMapillary from './semaforos-mapillary.json';
 import datosSsc from './semaforos-ssc.json';
+import { usarCruces } from '../motor/estimador';
 import { distancia } from '../motor/geo';
 import { Punto, Semaforo } from '../motor/tipos';
 
@@ -85,6 +86,36 @@ export function enRectangulo(sur: number, oeste: number, norte: number, este: nu
           if (s.latitude >= sur && s.latitude <= norte && s.longitude >= oeste && s.longitude <= este) res.push(s);
   return res;
 }
+
+// --- Cruces: los semáforos a menos de 30 m uno de otro (uno por calle o por poste) se miden como uno solo ---
+const MISMO_CRUCE = 30; // m
+let porId: Map<string, Semaforo> | null = null;
+const cruces = new Map<string, { id: string; miembros: string[] }>();
+
+/** El cruce al que pertenece un semáforo y todos los semáforos que lo forman. */
+function cruce(id: string): { id: string; miembros: string[] } {
+  const conocido = cruces.get(id);
+  if (conocido) return conocido;
+  porId ??= new Map([...DE_OSM, ...DE_MAPILLARY, ...DE_SSC].map((s) => [s.id, s]));
+  const base = porId.get(id);
+  if (!base) return { id, miembros: [id] }; // descubierto o agregado: donde no había otro
+  const miembros = new Set([id]);
+  const faltan = [base];
+  for (let s = faltan.pop(); s; s = faltan.pop())
+    for (const x of cercanos(s, MISMO_CRUCE))
+      if (porId.has(x.id) && !miembros.has(x.id)) {
+        miembros.add(x.id);
+        faltan.push(x);
+      }
+  const lista = [...miembros].sort();
+  const c = { id: lista[0], miembros: lista };
+  for (const m of lista) cruces.set(m, c);
+  return c;
+}
+usarCruces((id) => cruce(id).id);
+
+/** Estos semáforos y los demás de sus cruces. */
+export const conSuCruce = (ids: string[]): string[] => [...new Set(ids.flatMap((id) => cruce(id).miembros))];
 
 export function cercanos(p: Punto, radio: number): Semaforo[] {
   const g = radio / 111000 + 0.001;

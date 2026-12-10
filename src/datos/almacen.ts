@@ -26,6 +26,8 @@ export interface Ajustes {
   velocidad: boolean; // aviso por voz al rebasar el límite (vías primarias y zonas escolares)
   camino: boolean; // aviso por voz de topes, tianguis y encharcamientos (con lluvia)
   noche: boolean; // mapa oscuro automático de noche
+  calles: boolean; // pintar en el mapa el tráfico que miden los teléfonos con MapCity
+  trafico: boolean; // iPhone: tráfico en vivo sobre el mapa (cambia el fondo por el mapa de Apple)
   vista3d: boolean; // al manejar: mapa inclinado con edificios en 3D (si no, plano y sin edificios)
   placa: number | null; // último dígito de la placa (Hoy No Circula)
   holograma: Holograma | null;
@@ -53,6 +55,8 @@ export const AJUSTES_INICIALES: Ajustes = {
   velocidad: true,
   camino: true,
   noche: true,
+  calles: true,
+  trafico: false,
   vista3d: true,
   placa: null,
   holograma: null,

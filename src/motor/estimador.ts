@@ -35,7 +35,20 @@ const C_MAX = 200;
 const VENTANA_PARES = 3600; // s: solo se comparan inicios de verde con menos de 1 h de diferencia
 const VENTANA_VIVO = 20 * 60 * 1000;
 const HISTORIA = 28 * 24 * 3600 * 1000;
-const MIN_ARRANQUES = 4;
+const MIN_ARRANQUES = 4; // en el cruce, entre todos sus sentidos
+const COHERENCIA_MIN = 0.5;
+const CONFIANZA_MIN = 0.25; // con menos no se enseñan los tiempos: mejor "aprendiendo" que un color equivocado
+const MIN_PARES = 6; // con menos, casi cualquier ciclo "encaja" y los tiempos salen mal 1 de cada 4 veces
+const RELOJ_MIN = 40; // s: ciclos que se prueban con datos de varios días
+const RELOJ_MAX = 180;
+
+// Un cruce suele tener varios semáforos en el mapa (uno por calle o por poste): se miden juntos.
+let cruce = (id: string) => id;
+/** Cómo saber a qué cruce pertenece un semáforo (lo da src/datos/osm.ts). */
+export const usarCruces = (fn: (id: string) => string) => {
+  cruce = fn;
+};
+export const cruceDe = (id: string) => cruce(id);
 
 export function inicioVerdeDe(e: EventoArranque): number {
   return e.t - (REACCION + e.distancia / VEL_ONDA) * 1000;
@@ -71,24 +84,28 @@ type Ciclo = { ciclo: number; coherencia: number; pares: number } | null;
 const cacheCiclos = new Map<string, Ciclo>();
 const MAX_CACHE = 3000;
 
-export function estimarCiclo(verdesMs: number[]): Ciclo {
-  let suma = 0;
-  for (const v of verdesMs) suma += v;
-  const clave = `${verdesMs.length}|${Math.min(...verdesMs)}|${Math.max(...verdesMs)}|${suma}`;
+/**
+ * Duración del ciclo con los inicios de verde de cada sentido del cruce (todos comparten el ciclo).
+ * Primero con los de una misma hora; si son muy pocos, con los de varios días (`cicloPorReloj`).
+ */
+export function estimarCiclo(sentidos: number[][]): Ciclo {
+  const clave = sentidos.map((ts) => `${ts.length}|${Math.min(...ts)}|${ts.reduce((a, b) => a + b, 0)}`).join('/');
   const guardado = cacheCiclos.get(clave);
   if (guardado !== undefined) return guardado;
-  const r = calcularCiclo(verdesMs);
+  const r = calcularCiclo(sentidos) ?? cicloPorReloj(sentidos);
   if (cacheCiclos.size >= MAX_CACHE) cacheCiclos.delete(cacheCiclos.keys().next().value!);
   cacheCiclos.set(clave, r);
   return r;
 }
 
-function calcularCiclo(verdesMs: number[]): Ciclo {
-  const ts = [...verdesMs].sort((a, b) => a - b).map((t) => t / 1000);
+function calcularCiclo(sentidos: number[][]): Ciclo {
   let deltas: number[] = [];
-  for (let i = 0; i < ts.length; i++)
-    for (let j = i + 1; j < ts.length && ts[j] - ts[i] <= VENTANA_PARES; j++) deltas.push(ts[j] - ts[i]);
-  if (deltas.length < 3) return null;
+  for (const verdesMs of sentidos) {
+    const ts = [...verdesMs].sort((a, b) => a - b).map((t) => t / 1000);
+    for (let i = 0; i < ts.length; i++)
+      for (let j = i + 1; j < ts.length && ts[j] - ts[i] <= VENTANA_PARES; j++) deltas.push(ts[j] - ts[i]);
+  }
+  if (deltas.length < MIN_PARES) return null;
   if (deltas.length > 4000) deltas = deltas.slice(-4000);
 
   // Búsqueda gruesa (1 s). En empate gana el ciclo mayor: los submúltiplos del ciclo
@@ -105,7 +122,36 @@ function calcularCiclo(verdesMs: number[]): Ciclo {
   }
   const entero = Math.round(mejor.C);
   const ciclo = Math.abs(mejor.C - entero) <= 0.15 ? entero : Math.round(mejor.C * 10) / 10;
-  return { ciclo, coherencia: Math.max(0, puntaje(deltas, ciclo)), pares: deltas.length };
+  const coherencia = Math.max(0, puntaje(deltas, ciclo));
+  return coherencia < COHERENCIA_MIN ? null : { ciclo, coherencia, pares: deltas.length };
+}
+
+/**
+ * Ciclo con datos de varios días: si el semáforo va con reloj, a la misma hora repite los mismos
+ * segundos cada día. Así basta con que UNA persona pase a diario por ahí. Como se prueban muchos
+ * ciclos, alguno "encaja" por casualidad: solo se acepta si eso es muy improbable (prueba de Rayleigh).
+ */
+function cicloPorReloj(sentidos: number[][]): Ciclo {
+  const utiles = sentidos.filter((ts) => ts.length >= 2);
+  if (new Set(utiles.flat().map(claveDia)).size < 3) return null;
+  const listas = utiles.map((ts) => ts.map((t) => (t - inicioDelDia(t)) / 1000));
+  const n = listas.reduce((a, l) => a + l.length, 0);
+  let mejor = { C: 0, z: 0 };
+  for (let C = RELOJ_MIN; C <= RELOJ_MAX; C++) {
+    let z = 0;
+    for (const l of listas) z += l.length * faseCircular(l, C).R ** 2;
+    if (z >= mejor.z) mejor = { C, z };
+  }
+  // Probabilidad de llegar a `z` solo por azar: suma de k exponenciales (Gamma) × ciclos probados
+  let cola = 0;
+  let termino = Math.exp(-mejor.z);
+  for (let k = 0; k < listas.length; k++) {
+    cola += termino;
+    termino *= mejor.z / (k + 1);
+  }
+  const R = Math.sqrt(mejor.z / n);
+  if (R < 0.9 || cola * (RELOJ_MAX - RELOJ_MIN + 1) > 0.02) return null;
+  return { ciclo: mejor.C, coherencia: R, pares: n };
 }
 
 /** Promedio circular de instantes (s) módulo C. */
@@ -130,15 +176,26 @@ function percentil(xs: number[], q: number): number {
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
 
 /** Estima el plan de UN semáforo en UN sentido, para la franja horaria de `ahora`. */
-export function estimarPlan(eventos: Evento[], ahora: number): Plan | null {
-  const franja = claveFranja(ahora);
-  const rel = eventos.filter((e) => e.t <= ahora && ahora - e.t < HISTORIA && claveFranja(e.t) === franja);
-  const arranques = rel.filter((e): e is EventoArranque => e.tipo === 'arranque');
-  if (arranques.length < MIN_ARRANQUES) return null;
+export const estimarPlan = (eventos: Evento[], ahora: number): Plan | null => estimarCruce([eventos], ahora)[0];
 
-  const verdes = agruparVerdes(arranques.map(inicioVerdeDe));
-  const c = estimarCiclo(verdes);
-  if (!c || c.coherencia < 0.5) return null;
+/** Estima el plan de cada sentido de UN cruce (`sentidos`: los eventos de cada uno), para la franja de `ahora`. */
+function estimarCruce(sentidos: Evento[][], ahora: number): (Plan | null)[] {
+  const franja = claveFranja(ahora);
+  const datos = sentidos.map((eventos) => {
+    const rel = eventos.filter((e) => e.t <= ahora && ahora - e.t < HISTORIA && claveFranja(e.t) === franja);
+    const arranques = rel.filter((e): e is EventoArranque => e.tipo === 'arranque');
+    return { rel, arranques, verdes: agruparVerdes(arranques.map(inicioVerdeDe)) };
+  });
+  if (datos.reduce((n, d) => n + d.arranques.length, 0) < MIN_ARRANQUES) return sentidos.map(() => null);
+  const c = estimarCiclo(datos.map((d) => d.verdes).filter((v) => v.length > 0));
+  return datos.map((d) => (c && d.verdes.length ? planDeSentido(d, c, ahora) : null));
+}
+
+function planDeSentido(
+  { rel, arranques, verdes }: { rel: Evento[]; arranques: EventoArranque[]; verdes: number[] },
+  c: NonNullable<Ciclo>,
+  ahora: number,
+): Plan | null {
   const C = c.ciclo;
 
   // Fase de cada día (segundos desde medianoche, módulo C)
@@ -222,22 +279,50 @@ export function estimarPlan(eventos: Evento[], ahora: number): Plan | null {
   };
 }
 
-export const claveSentido = (semaforoId: string, sector: string) => `${semaforoId}:${sector}`;
+export const claveSentido = (semaforoId: string, sector: string) => `${cruce(semaforoId)}:${sector}`;
 
-/** Agrupa todos los eventos por semáforo+sentido y estima cada plan. */
+/** Agrupa todos los eventos por cruce+sentido y estima cada plan. */
 export function estimarTodos(eventos: Evento[], ahora: number): Map<string, Plan> {
-  const grupos = new Map<string, Evento[]>();
+  const cruces = new Map<string, Map<string, Evento[]>>();
   for (const e of eventos) {
-    const k = claveSentido(e.semaforoId, e.sector);
-    if (!grupos.has(k)) grupos.set(k, []);
-    grupos.get(k)!.push(e);
+    const id = cruce(e.semaforoId);
+    let sentidos = cruces.get(id);
+    if (!sentidos) cruces.set(id, (sentidos = new Map()));
+    const lista = sentidos.get(e.sector);
+    if (lista) lista.push(e);
+    else sentidos.set(e.sector, [e]);
   }
   const planes = new Map<string, Plan>();
-  for (const [k, evs] of grupos) {
-    const p = estimarPlan(evs, ahora);
-    if (p) planes.set(k, p);
+  for (const [id, sentidos] of cruces) {
+    const sectores = [...sentidos.keys()];
+    estimarCruce([...sentidos.values()], ahora).forEach((p, i) => {
+      if (p && p.confianza >= CONFIANZA_MIN) planes.set(claveSentido(id, sectores[i]), p);
+    });
   }
   return planes;
+}
+
+/** Lo que se lleva medido en un cruce y sentido, aunque aún no alcance para saber cuándo cambia. */
+export interface Medido {
+  paradas: number; // veces que alguien se detuvo en el semáforo
+  pases: number; // veces que alguien lo cruzó sin detenerse
+  espera: number; // s de espera promedio (los que pasan sin detenerse cuentan como 0)
+}
+
+export function medidoPorSentido(eventos: Evento[], ahora: number): Map<string, Medido> {
+  const res = new Map<string, Medido>();
+  for (const e of eventos) {
+    if (e.t > ahora + 60000 || ahora - e.t > HISTORIA) continue;
+    const k = claveSentido(e.semaforoId, e.sector);
+    let m = res.get(k);
+    if (!m) res.set(k, (m = { paradas: 0, pases: 0, espera: 0 }));
+    if (e.tipo === 'arranque') {
+      m.paradas++;
+      m.espera += e.espera; // por ahora la suma
+    } else m.pases++;
+  }
+  for (const m of res.values()) m.espera /= m.paradas + m.pases;
+  return res;
 }
 
 export function estadoActual(p: Plan, ahora = Date.now()): Estado {

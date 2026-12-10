@@ -4,6 +4,7 @@
 // limita si se le pide mucho. Si falla, la app sigue igual sin la dirección.
 
 import * as Location from 'expo-location';
+import { distancia } from '../motor/geo';
 import type { Punto } from '../motor/tipos';
 import type { Lugar } from './servicios';
 
@@ -42,6 +43,24 @@ const mismaCalle = (calle: string, texto: string) => {
   const suyas = palabras(calle).filter((p) => p.length > 3 && !['calle', 'avenida', 'cerrada', 'privada', 'calzada'].includes(p));
   return suyas.length === 0 || suyas.some((p) => buscadas.includes(p));
 };
+
+const CENTRO: Punto = { latitude: 19.4326, longitude: -99.1332 };
+
+/** Respaldo del buscador: lo que el teléfono encuentre con ese texto. Lanza error si no encontró nada. */
+export async function buscarEnTelefono(texto: string): Promise<Lugar[]> {
+  for (const final of ['Ciudad de México, México', 'Estado de México, México']) {
+    const r = await conTope(Location.geocodeAsync(`${texto.trim()}, ${final}`), 5000);
+    const punto = r?.find(enZona);
+    if (!punto) continue;
+    const { latitude, longitude } = punto;
+    const d = await direccionDe({ latitude, longitude });
+    // Lo que no conoce lo manda al centro de la ciudad
+    if (distancia(CENTRO, punto) < 800 && !(d?.calle && mismaCalle(d.calle, texto))) continue;
+    const detalle = [[d?.calle, d?.numero].filter(Boolean).join(' '), d?.zona].filter(Boolean).join(', ');
+    return [{ latitude, longitude, nombre: texto.trim(), detalle: ['Aproximado', detalle].filter(Boolean).join(' · ') }];
+  }
+  throw new Error('Sin resultados');
+}
 
 /** La dirección escrita, ubicada con su número. `null` si no se encontró en la ciudad. */
 export async function buscarDireccion(texto: string): Promise<Lugar | null> {

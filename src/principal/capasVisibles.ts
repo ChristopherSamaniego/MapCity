@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
-import { MAPA_PROPIO, type Region } from '../mapa';
+import { HAY_TRAFICO, MAPA_PROPIO, type Region } from '../mapa';
+import { cruceDe } from '../motor/estimador';
 import { camarasEnRectangulo } from '../datos/camaras';
 import { crucesEnRectangulo } from '../datos/peligro';
 import { ENCHARCAMIENTOS, encharcamientosEnRuta, TIANGUIS, tianguisActivo, tianguisEnRuta, TOPES } from '../datos/camino';
@@ -14,7 +15,6 @@ import { cercaDeLinea, type Linea as LineaRuta } from '../nav/geometria';
 import type { Progreso } from '../nav/navegador';
 import { type SemaforoEnRuta, semaforosEnRuta } from '../nav/semaforosEnRuta';
 import type { Lugar } from '../nav/servicios';
-import type { Plan } from '../motor/tipos';
 import { LIMITES_CAPA, LIMITES_VISTAS, marcadores } from '../ui/marcadores';
 import type { InfoRuta } from '../ui/navegacion';
 import { enRegion, mitad, sinEncimar, tianguisSinRepetir } from './constantes';
@@ -30,7 +30,7 @@ export interface EntradaCapas {
   manejando: boolean;
   region: Region;
   detectados: unknown;
-  mejorPlan: Map<string, Plan>;
+  aprendiendo: Set<string>;
   ahora: number;
   versionPrecios: number;
   agenda: Agenda | null;
@@ -55,7 +55,7 @@ export function useCapasVisibles(e: EntradaCapas) {
     manejando,
     region,
     detectados,
-    mejorPlan,
+    aprendiendo,
     ahora,
     versionPrecios,
     agenda,
@@ -66,6 +66,7 @@ export function useCapasVisibles(e: EntradaCapas) {
     llegada,
   } = e;
   const combustible = ajustes.combustible;
+  const mapaPropio = MAPA_PROPIO && !(HAY_TRAFICO && ajustes.trafico); // aguanta muchos más puntos
   // Qué se dibuja depende de lo que estás haciendo: en el inicio, capas según el zoom; con una
   // ruta (eligiendo o navegando), solo lo que está sobre esa ruta. Menos ruido = se entiende mejor.
   const lineaActiva = navegando ? lineaNavegando : (opciones[elegida]?.ruta.linea ?? null);
@@ -94,8 +95,8 @@ export function useCapasVisibles(e: EntradaCapas) {
     () =>
       destino
         ? []
-        : marcadores(enPantalla, region, (id) => mejorPlan.has(id), MAPA_PROPIO ? LIMITES_CAPA : LIMITES_VISTAS),
-    [enPantalla, region, mejorPlan, destino],
+        : marcadores(enPantalla, region, (id) => aprendiendo.has(cruceDe(id)), mapaPropio ? LIMITES_CAPA : LIMITES_VISTAS),
+    [enPantalla, region, aprendiendo, destino, mapaPropio],
   );
   const crucesVisibles = useMemo(() => {
     if (capasRuta) return capasRuta.cruces;
@@ -169,7 +170,7 @@ export function useCapasVisibles(e: EntradaCapas) {
   );
   const semaforosDeRuta: SemaforoEnRuta[] = (
     navegando ? semRuta.filter((s) => !progreso || s.a > progreso.a - 20) : (capasRuta?.semaforos ?? [])
-  ).filter((s) => MAPA_PROPIO || enRegion(region, s.semaforo)); // en Expo Go solo los que se ven
+  ).filter((s) => mapaPropio || enRegion(region, s.semaforo)); // en el mapa del sistema, solo los que se ven
   const verEstacionamientos = !!llegada && (!navegando || (progreso?.restante ?? Infinity) < 1500);
   return {
     enPantalla,

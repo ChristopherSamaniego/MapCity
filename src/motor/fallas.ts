@@ -10,7 +10,7 @@
 // No hace falta conocer la fase del semáforo (que es justo lo que se pierde si está apagado):
 // basta con su historia de paradas.
 
-import { claveSentido } from './estimador';
+import { claveSentido, cruceDe } from './estimador';
 import { Evento, Sector } from './tipos';
 
 const VENTANA = 20 * 60 * 1000; // ms
@@ -21,7 +21,7 @@ const MIN_ARRANQUES_HISTORIA = 20; // el semáforo debe tener historia de hacer 
 const PROB_MAX = 0.02;
 
 export interface PosibleFalla {
-  semaforoId: string;
+  semaforoId: string; // el del cruce (cruceDe)
   sector: Sector;
   pases: number;
   probabilidad: number; // de que esto pase con el semáforo funcionando
@@ -46,7 +46,7 @@ export function detectarFallas(eventos: Evento[], ahora: number): Map<string, Po
     if (!g)
       grupos.set(
         k,
-        (g = { id: e.semaforoId, sector: e.sector, arranquesHist: 0, pasesHist: 0, arranques: 0, pases: 0, tramos: new Set() }),
+        (g = { id: cruceDe(e.semaforoId), sector: e.sector, arranquesHist: 0, pasesHist: 0, arranques: 0, pases: 0, tramos: new Set() }),
       );
     const reciente = e.t >= ahora - VENTANA;
     if (e.tipo === 'arranque') {
